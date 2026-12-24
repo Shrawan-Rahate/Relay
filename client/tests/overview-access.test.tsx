@@ -31,6 +31,10 @@ it('uses refreshed backend roles and removes Overview after membership is revoke
   await screen.findByRole('button', { name: 'Review answers' });
   expect(window.location.hash).toBe('#overview');
   expect(screen.getByText('Membership test · Reviewer')).toBeTruthy();
+  await userEvent.click(screen.getByRole('button',{name:'All projects'}));
+  await userEvent.click(await screen.findByRole('button',{name:/Membership test.*Select project/i}));
+  await screen.findByRole('button',{name:'Review answers'});
+  expect(sessionStorage.getItem('relay.project.'+user.id)).toBe('22222222-2222-4222-8222-222222222222');
   role = 'INCOMING';
   await userEvent.click(screen.getByRole('button', { name: 'Refresh access' }));
   await screen.findByRole('button', { name: 'Read handover' });

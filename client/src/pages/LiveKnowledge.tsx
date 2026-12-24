@@ -17,23 +17,25 @@ function Workspace({context}:{context:WorkflowContext}){
   const [pages,setPages]=useState<string[]>(['']),[next,setNext]=useState<string|null>(null);
   const cursor=pages[pages.length-1];
   const reviewer=context.project.role==='REVIEWER';
+  const [pendingOnly,setPendingOnly]=useState(reviewer);
   const refresh=()=>{setPages(['']);setRevision(n=>n+1)};
   useEffect(()=>{
     let active=true;
     setLoading(true);setRows([]);setNext(null);setError('');
-    context.api.request<{submissions:Submission[];nextCursor:string|null}>(root(context)+(cursor?'?cursor='+encodeURIComponent(cursor):''))
+    context.api.request<{submissions:Submission[];nextCursor:string|null}>(root(context)+'?'+new URLSearchParams({...(cursor?{cursor}:{}),...(pendingOnly?{pending:'true'}:{})}))
       .then(data=>{
         if(!Array.isArray(data.submissions)||data.submissions.some(s=>s.projectId!==context.project.id||!Array.isArray(s.reviews)||!Array.isArray(s.evidence)||!Array.isArray(s.actions))) throw Error();
         if(active){setRows(data.submissions);setNext(data.nextCursor)}
       }).catch(err=>{if(active)context.fail(err,setError)}).finally(()=>{if(active)setLoading(false)});
     return ()=>{active=false};
-  },[cursor,revision]);
+  },[cursor,revision,pendingOnly]);
   const saved=(message:string)=>{setSuccess(message);refresh()};
   return <div className="feature-page live-workflow knowledge">
     <div className="page-heading"><h1>Knowledge verification</h1><p>{context.project.name} · {reviewer?'Reviewer':'Outgoing'}</p></div>
     <p>Nominate an exact quote in AI Intelligence or submit what you know here. A person must review each submission before publication.</p>
     <details><summary>Submit knowledge</summary><Editor context={context} saved={saved}/></details>
     <h2>{reviewer?'Review submissions':'My submissions'}</h2>
+    {reviewer&&<label><input type="checkbox" checked={pendingOnly} onChange={event=>{setPendingOnly(event.target.checked);refresh()}}/> Only pending and deferred</label>}
     <Button onClick={refresh} disabled={loading}>Refresh submissions</Button>
     {success && <p role="status">{success}</p>}
     {loading?<p role="status">Loading submissions…</p>:error?<WorkflowError message={error} retry={refresh}/>:!rows.length?<p>No submissions yet.</p>:rows.map(row=>{
@@ -43,7 +45,7 @@ function Workspace({context}:{context:WorkflowContext}){
         <p className="preserve-text">{row.text}</p>
         {last?.correctedText && <p>Reviewed correction — {last.correctedText}</p>}
         {last?.reason && reviewer && <p>Reviewer note — {last.reason}</p>}
-        <EvidenceList context={context} evidence={row.evidence}/>
+        <EvidenceList context={context} evidence={last?.action==='EDIT'&&last.evidence?last.evidence:row.evidence}/>
         {row.actions.map((a,index)=><p key={index}>Next action — {[a.text,a.owner,a.due].filter(Boolean).join(' · ')}</p>)}
         {reviewer && pending && <details><summary>Review submission</summary><Editor context={context} item={row} saved={saved}/></details>}
       </article>;

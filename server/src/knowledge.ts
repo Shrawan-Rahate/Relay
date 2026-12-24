@@ -57,12 +57,12 @@ export function knowledgeRouter(db: KnowledgeDatabase) {
   }
   router.get<{id:string}>("/", async (req, res) => {
     const projectId = req.params.id, userId = res.locals.auth.user.id as string;
-    const { cursor } = z.object({ cursor: z.uuid().optional() }).strict().parse(req.query);
+    const { cursor, pending } = z.object({ pending:z.literal("true").optional(), cursor: z.uuid().optional() }).strict().parse(req.query);
     const result = await withAccess(projectId, userId, async (tx, reviewer) => {
       const rows = await tx.knowledgeSubmission.findMany({
-        where: { projectId, ...(reviewer ? {} : { authorId: userId }), ...(cursor ? { id: { gt: cursor } } : {}) },
+        where: { projectId, ...(pending ? {reviews:{none:{action:{not:"DEFER"}}}} : {}), ...(reviewer ? {} : { authorId: userId }), ...(cursor ? { id: { gt: cursor } } : {}) },
         orderBy: { id: "asc" }, take: 26, include: { reviews: { orderBy: { sequence: "desc" }, take: 1,
-          select: { action: true, correctedText: true, createdAt: true, reason: reviewer } } }
+          select: { action: true, correctedText: true, createdAt: true, reason: reviewer, evidence:true } } }
       });
       return { submissions: rows.slice(0,25), nextCursor: rows.length > 25 ? rows[24]!.id : null };
     });

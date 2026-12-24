@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { Router, type ErrorRequestHandler } from "express";
 import { z } from "zod";
 import type { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { finalReviewActions, latestReview, reviewedAnswer } from "./review-state.js";
 
-type Store = Pick<Prisma.TransactionClient, "reviewDecision" | "clarificationResponse" | "knowledgeGap" | "projectMember" | "$queryRaw">;
+type Store = Pick<Prisma.TransactionClient, "clarificationResponseEvidence" | "reviewDecision" | "clarificationResponse" | "knowledgeGap" | "projectMember" | "$queryRaw">;
 export type ReviewsDatabase = Store & Partial<Pick<PrismaClient, "$transaction">>;
 const text = (max: number) => z.string().min(1).max(max).refine(value => value.trim().length > 0 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value));
 const reason = text(5000);
@@ -67,6 +68,16 @@ export function createReviewsRouter(db: ReviewsDatabase) {
       if (await tx.reviewDecision.findFirst({ where: { responseId: answerId, projectId, action: { in: finalReviewActions } }, select: { id: true } })) throw finalConflict();
       const previous = await tx.reviewDecision.findFirst({ where: { responseId: answerId, projectId }, orderBy: { sequence: "desc" }, select: { sequence: true } });
       const data = parsed.data;
+      if (data.action === "APPROVE" || data.action === "EDIT") {
+        const attached = await tx.clarificationResponseEvidence.findMany({
+          where:{responseId:answerId,projectId},include:{document:{select:{sha256:true,content:true}}}
+        });
+        for (const {document,documentSha256,startOffset,endOffset,quote} of attached) {
+          if (document.sha256 !== documentSha256 || createHash("sha256").update(document.content).digest("hex")!==documentSha256
+            || document.content.slice(startOffset,endOffset)!==quote)
+            throw new ReviewError(409,"SOURCE_CHANGED","Original evidence changed. Request a new answer");
+        }
+      }
       const gap = data.resolveGap ? await tx.knowledgeGap.findFirst({ where: { id: gapId, projectId }, select: { status: true } }) : null;
       if (data.resolveGap && !gap) throw notFound();
       if (gap?.status === "DISMISSED") throw new ReviewError(409, "GAP_DISMISSED", "A dismissed gap cannot be resolved by an answer review");

@@ -42,7 +42,7 @@ it('requires review confirmation and hides the queue from incoming members',asyn
   await userEvent.click(await screen.findByText('Review submission'));
   await userEvent.click(screen.getByText('Record decision'));
   expect(fetcher).toHaveBeenCalledTimes(1);
-  await userEvent.click(screen.getByRole('checkbox'));
+  await userEvent.click(screen.getByRole('checkbox',{name:/I checked/}));
   await userEvent.click(screen.getByText('Record decision'));
   await screen.findByText('Decision recorded.');
   view.rerender(<LiveKnowledge {...props} api={api} project={{...project,role:'INCOMING'}}/>);

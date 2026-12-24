@@ -133,6 +133,8 @@ export interface HandoverListQuery { beforeVersion?: number; limit?: number }
 /** Only reviewers may send query parameters on handover detail. */
 export interface HandoverDetailQuery { receiptCursor?: UUID; receiptLimit?: number }
 export type ErrorCode =
+  | "EVIDENCE_REQUIRED" | "ALREADY_REVIEWED" | "DUPLICATE_KNOWLEDGE" | "GAP_CLOSED" | "DUPLICATE_GAP" | "GAP_CHANGED"
+  | "EXTRACTION_RUNNING" | "EMPTY_HANDOVER" | "PREVIEW_CHANGED"
   | "INVALID_INPUT" | "UNAUTHENTICATED" | "INVALID_CREDENTIALS" | "FORBIDDEN" | "NOT_FOUND" | "INTERNAL_ERROR"
   | "AUTH_MODE_DISABLED" | "EMAIL_UNVERIFIED" | "IDENTITY_CONFLICT" | "AUTH_UNAVAILABLE"
   | "RATE_LIMITED" | "REGISTRATION_FAILED" | "USER_NOT_FOUND" | "MEMBERSHIP_EXISTS" | "LAST_REVIEWER"
@@ -154,9 +156,15 @@ export interface Contract<Request, Response, Query = never, Status extends numbe
   request: Request; response: Response; query: Query; successStatus: Status;
 }
 export interface ApiContracts {
+  "PATCH /api/projects/:id": Contract<CreateProjectRequest,{project:Project}>;
+  "PATCH /api/projects/:id/members/:memberId": Contract<{role:ProjectRole},{member:ProjectMember}>;
+  "POST /api/projects/:id/gaps": Contract<{question:string;category:GapCategory},{gap:Omit<KnowledgeGap,"claimLinks"|"claimIds">},never,201>;
+  "PATCH /api/projects/:id/gaps/:gapId": Contract<{from:GapStatus;status:"OPEN"|"DISMISSED"},void,never,204>;
+  "POST /api/projects/:id/knowledge": Contract<({claimId:UUID}|{text:string;evidence:NonNullable<AnswerRequest["evidence"]>}) & {actions?:Submission["actions"]},{submission:Omit<Submission,"reviews">},never,201>;
+  "POST /api/projects/:id/knowledge/:submissionId/review": Contract<{action:"APPROVE"}|{action:"DEFER"|"REJECT";reason:string}|{action:"EDIT";correctedText:string;evidence:NonNullable<AnswerRequest["evidence"]>},{review:Submission["reviews"][number]&{submissionId:UUID;projectId:UUID}},never,201>;
   "GET /api/projects/:id/overview": Contract<never, ProjectOverview>;
   "GET /api/projects/:id/handovers/preview": Contract<never, PublicationPreview>;
-  "GET /api/projects/:id/knowledge": Contract<never, {submissions: Submission[]; nextCursor:UUID|null}, {cursor?:UUID}>;
+  "GET /api/projects/:id/knowledge": Contract<never, {submissions: Submission[]; nextCursor:UUID|null}, {cursor?:UUID; pending?:"true"}>;
   "POST /api/auth/logout-all": Contract<never, void, never, 204>;
   "GET /api/ready": Contract<never, {status:'ready'}>;
   "GET /api/health": Contract<never, HealthResponse>;
@@ -176,10 +184,10 @@ export interface ApiContracts {
   "GET /api/projects/:id/sources": Contract<never, { sources: SourceSummary[] }>;
   "GET /api/projects/:id/sources/:sourceId": Contract<never, { source: Source }>;
   "GET /api/projects/:id/sources/:sourceId/documents/:documentId": Contract<never, { document: SourceDocument }>;
-  "POST /api/projects/:id/extractions": Contract<ExtractionRequest, { run: ExtractionRunDetail }, never, 201>;
+  "POST /api/projects/:id/extractions": Contract<ExtractionRequest, { run: ExtractionRunDetail }, never, 200|201>;
   "GET /api/projects/:id/extractions/:runId": Contract<never, { run: ExtractionRunDetail }>;
   "GET /api/projects/:id/claims": Contract<never, { claims: ListedClaim[]; nextCursor: UUID | null }, CursorQuery>;
-  "POST /api/projects/:id/gaps/scan": Contract<EmptyRequest, GapScanResponse>;
+  "POST /api/projects/:id/gaps/scan": Contract<{page?:{cursor?:UUID}}, GapScanResponse>;
   "GET /api/projects/:id/gaps": Contract<never, { gaps: KnowledgeGap[]; nextCursor: UUID | null }, GapQuery>;
   "GET /api/projects/:id/gaps/:gapId": Contract<never, { gap: KnowledgeGap }>;
   "POST /api/projects/:id/gaps/:gapId/answers": Contract<AnswerRequest, { answer: Answer }, never, 201>;
@@ -187,7 +195,7 @@ export interface ApiContracts {
   "GET /api/projects/:id/reviews/queue": Contract<never, { answers: QueuedAnswer[]; nextCursor: UUID | null }, CursorQuery>;
   "POST /api/projects/:id/gaps/:gapId/answers/:answerId/review": Contract<ReviewRequest, ReviewResponse, never, 201>;
   "GET /api/projects/:id/gaps/:gapId/answers/:answerId/reviews": Contract<never, ReviewHistoryResponse, ReviewHistoryQuery>;
-  "POST /api/projects/:id/handovers": Contract<EmptyRequest, { handover: Handover }, never, 201>;
+  "POST /api/projects/:id/handovers": Contract<{digest?:string}, { handover: Handover }, never, 201>;
   "GET /api/projects/:id/handovers": Contract<never, { handovers: HandoverSummary[]; nextBeforeVersion: number | null }, HandoverListQuery>;
   "GET /api/projects/:id/handovers/:handoverId": Contract<never, HandoverDetailResponse, HandoverDetailQuery>;
   "POST /api/projects/:id/handovers/:handoverId/acknowledge": Contract<EmptyRequest, { receipt: HandoverReceipt }, never, 200 | 201>;
@@ -205,6 +213,6 @@ export type ProjectOverview = {projectId: UUID; version:number; open:number} & (
 export interface Submission {
   id: UUID; projectId: UUID; authorId: UUID; text:string; claimId:UUID|null;
   evidence: PublishedEvidence[]; actions: {text:string; owner?:string; due?:string}[];
-  reviews: {action:ReviewAction; correctedText:string|null; reason?:string|null; createdAt:string}[];
+  reviews: {action:ReviewAction; correctedText:string|null; reason?:string|null; evidence?:PublishedEvidence[]; createdAt:string}[];
 }
 export interface PublicationPreview { version:number; content:HandoverContent; digest:string; ready:boolean }

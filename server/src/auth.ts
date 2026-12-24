@@ -13,7 +13,8 @@ export type AuthOptions = {
   supabase?: SupabaseAuthOptions;
 };
 
-const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
+// Short absolute lifetime in production bounds exposure after provider-side revocation.
+const SESSION_MS = (process.env.NODE_ENV === "production" ? 1 : 7 * 24) * 60 * 60 * 1000;
 const COOKIE = "relay_session";
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const passwordOptions = { type: argon2.argon2id, memoryCost: 65536, timeCost: 3, parallelism: 1 } as const;
@@ -54,7 +55,8 @@ export function createAuthMiddleware(db: AuthDatabase, options: AuthOptions = {}
       where: { tokenHash: digest(token) },
       include: { user: { select: publicUser } },
     }) : null;
-    if (!session || session.revokedAt || session.expiresAt.getTime() <= now().getTime()) {
+    if (!session || session.revokedAt || session.expiresAt.getTime() <= now().getTime()
+      || (process.env.NODE_ENV === "production" && session.createdAt.getTime()+SESSION_MS <= now().getTime())) {
       res.clearCookie(COOKIE, cookieOptions(options));
       res.status(401).json({ error: { code: "UNAUTHENTICATED", message: "Authentication required" } });
       return;

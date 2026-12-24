@@ -313,3 +313,28 @@ test("claim nomination without a gap, evidence revalidation, preview and publica
   assert.equal(await db.knowledgeGap.count({where:{projectId}}),0);
   assert.equal((await db.knowledgeClaim.findUniqueOrThrow({where:{id:claim.id}})).status,"UNVERIFIED");
 }));
+
+test("rejection releases a submission for correction, history stays private and only final approvals publish",async()=>scenario(async db=>{
+  const f=await fixture(db), root='/api/projects/'+f.reviewer.projectId+'/knowledge';
+  const manual={text:'Contact support.',evidence:[]};
+  const submit=()=>request(f.app).post(root).set('Cookie',f.outgoing.cookie).send(manual);
+  const created=await submit();
+  const id=created.body.submission.id;
+  const decision=await request(f.app).post(root+'/'+id+'/review').set('Cookie',f.reviewer.cookie).send({action:'REJECT',reason:'Private rejection'});
+  assert.equal(decision.status,201);
+  assert.equal((await request(f.app).get(root+'?pending=true').set('Cookie',f.reviewer.cookie)).body.submissions.length,0);
+  assert.equal((await request(f.app).get(root).set('Cookie',f.incoming.cookie)).status,403);
+  const other=await actor(db,'OUTGOING',f.reviewer.projectId);
+  assert.deepEqual((await request(f.app).get(root).set('Cookie',other.cookie)).body.submissions,[]);
+  assert.equal((await submit()).status,201);
+  assert.equal((await publish(f)).status,409);
+}));
+test("clarification evidence that changed before review cannot support an edit",async()=>scenario(async db=>{
+  const f=await fixture(db), g=await gap(db,f);
+  const pending=await response(f,g.id,"Ada owns deployment.");
+  await db.sourceDocument.update({where:{id:f.document.id},data:{content:"Different text."}});
+  const res=await request(f.app).post(`/api/projects/${g.projectId}/gaps/${g.id}/answers/${pending.answer.id}/review`)
+    .set("Cookie",f.reviewer.cookie).send({action:"EDIT",correctedText:"New owner."});
+  assert.equal(res.status,409);
+  assert.equal(res.body.error.code,"SOURCE_CHANGED");
+}));
