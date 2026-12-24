@@ -29,3 +29,6 @@ coverage/
 # Editor
 .vscode/
 .idea/
+
+# Vite local cache
+client/.vite/
