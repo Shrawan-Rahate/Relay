@@ -17,6 +17,19 @@ export function createApp(db: ProjectsDatabase, options: AuthOptions & GitHubOpt
   app.use(cookieParser());
   app.use("/api/auth", createAuthRouter(db, { ...options, clientOrigin }));
   app.use("/api/projects", createProjectsRouter(db, { ...options, clientOrigin }));
+  app.get("/api/ready", async (_req,res)=>{
+    res.setHeader("Cache-Control","no-store");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        db.$queryRaw`SELECT u."emailConflict", r."requestKey", s."activeKey", d."sequence"
+          FROM "User" u, "ExtractionRun" r, "KnowledgeSubmission" s, "KnowledgeReview" d LIMIT 0`,
+        new Promise<never>((_,reject)=>{ timer=setTimeout(()=>reject(Error()),3000); }),
+      ]);
+      res.json({status:"ready"});
+    } catch { res.status(503).json({status:"unavailable"}); }
+    finally { if(timer) clearTimeout(timer); }
+  });
   app.get("/api/health", (_req, res) => {
     res.status(200).json({ status: "ok", service: "relay-api", timestamp: new Date().toISOString() });
   });

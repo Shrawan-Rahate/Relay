@@ -9,10 +9,9 @@
       "npm run db:migrate:deploy"
     ],
     "startCommand": "npm run start",
-    "healthcheckPath": "/api/health",
+    "healthcheckPath": "/api/ready",
     "healthcheckTimeout": 100,
     "restartPolicyType": "ON_FAILURE",
     "restartPolicyMaxRetries": 10
   }
 }
-
