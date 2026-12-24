@@ -16,6 +16,33 @@ Built by Team Rocket — Shrawan Rahate and Kalika Tejankar.
 ![Gemini](https://img.shields.io/badge/Google-Gemini-4285F4)
 ![Supabase](https://img.shields.io/badge/Supabase-Auth-3ECF8E)
 
+
+## Product Preview
+
+> Actual application screenshots captured in DEMO mode using sample data.
+
+### Project Overview
+
+![Relay Overview](docs/screenshots/overview.webp)
+
+### Knowledge Continuity Workflow
+
+| Source Manager | AI Intelligence |
+| --- | --- |
+| ![Sources](docs/screenshots/sources.webp) | ![Intelligence](docs/screenshots/intelligence.webp) |
+
+| Knowledge Gaps | Outgoing Clarifications |
+| --- | --- |
+| ![Gaps](docs/screenshots/knowledge-gaps.webp) | ![Clarifications](docs/screenshots/clarifications.webp) |
+
+| Reviewer Queue | Handover Preview |
+| --- | --- |
+| ![Review](docs/screenshots/reviewer-queue.webp) | ![Handover](docs/screenshots/handover.webp) |
+
+| Successor Workspace | Project Management |
+| --- | --- |
+| ![Successor](docs/screenshots/successor.webp) | ![Members](docs/screenshots/project-members.webp) |
+
 ## The Problem
 
 When a team member leaves a project, valuable knowledge
