@@ -1,0 +1,9 @@
+.knowledge { overflow-wrap: anywhere; }
+.knowledge > .button, .knowledge article > .button { margin: 12px 0; }
+.knowledge h2 { margin-top: 16px; }
+.knowledge .badge { margin-bottom: 8px; }
+.knowledge fieldset { min-width: 0; border: 0; padding: 0; }
+.knowledge label { display: block; margin: 14px 0; }
+.knowledge textarea.text-input { height: auto; min-height: 110px; }
+.knowledge .text-input { display: block; max-width: 100%; margin-top: 6px; }
+.knowledge article { margin: 16px 0; }
