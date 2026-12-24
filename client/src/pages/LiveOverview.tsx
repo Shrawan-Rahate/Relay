@@ -48,11 +48,12 @@ const overviews: Record<ProjectRole, Overview> = {
 };
 
 function summaries(data: ProjectOverview) {
+  const count=(n:number,label:string)=>n+' '+label+(n===1?'':'s');
   const version = data.version ? 'Version '+data.version : 'No publication yet';
   switch(data.role) {
-    case 'REVIEWER': return [data.answers+' answers · '+data.submissions+' submissions',data.open+' open',data.members+' members',version+' · '+data.receipts+' receipts'];
-    case 'OUTGOING': return [data.sources+' sources',data.claims+' claims',data.open+' open',data.answers+' answers · '+data.submissions+' submissions · '+data.waiting+' awaiting review'];
-    case 'INCOMING': return [version,data.confirmed+' confirmed · '+data.unknown+' unknown',data.actions+' actions',data.acknowledged?'Acknowledged':data.version?'Awaiting acknowledgment':'No publication yet'];
+    case 'REVIEWER': return [count(data.answers,'answer')+' · '+count(data.submissions,'submission'),data.open+' open',count(data.members,'member'),version+' · '+count(data.receipts,'receipt')];
+    case 'OUTGOING': return [count(data.sources,'source'),count(data.claims,'claim'),data.open+' open',count(data.answers,'answer')+' · '+count(data.submissions,'submission')+' · '+data.waiting+' awaiting review'];
+    case 'INCOMING': return [version,data.confirmed+' confirmed · '+data.unknown+' unknown',count(data.actions,'action'),data.acknowledged?'Acknowledged':data.version?'Awaiting acknowledgment':'No publication yet'];
   }
 }
 export default function LiveOverview({ project, api, onNavigate }: { api?: RelayApi; project: Project; onNavigate: (page: ProjectPage) => void }) {
@@ -74,6 +75,6 @@ export default function LiveOverview({ project, api, onNavigate }: { api?: Relay
     <section className="handover-banner" aria-labelledby="overview-focus"><div><h2 id="overview-focus">{roleLabels[project.role]} overview</h2><p>{overview.introduction}</p></div><Button variant="primary" onClick={() => onNavigate(overview.destination)}>{overview.action}<ArrowRight size={20} aria-hidden="true" /></Button></section>
     {error && <p role="alert">Could not load project totals. <Button onClick={()=>setRetry(retry+1)}>Retry overview</Button></p>}
     {project.role!=='INCOMING' && <Button onClick={()=>onNavigate('knowledge')}>{project.role==='REVIEWER'?'Review knowledge':'Submit knowledge'}</Button>}
-    <div className="live-overview-grid">{overview.sections.map((section, index) => <section className="live-overview-card" key={section.title} aria-labelledby={`overview-section-${index}`}><h2 id={`overview-section-${index}`}>{section.title}</h2><Badge>{values?.[index] ?? (error || !api ? 'Unavailable':'Loading…')}</Badge><p><Button onClick={()=>onNavigate(section.page)}>Open {section.title.toLowerCase()}</Button></p></section>)}</div>
+    <div className="live-overview-grid">{overview.sections.map((section, index) => <section className="live-overview-card" key={section.title} aria-labelledby={`overview-section-${index}`}><h2 id={`overview-section-${index}`}>{section.title}</h2><Badge>{values?.[index] ?? (error || !api ? 'Unavailable':'Loading…')}</Badge><p><Button onClick={()=>onNavigate(section.page)}>View {section.title.toLowerCase()}</Button></p></section>)}</div>
   </div>;
 }

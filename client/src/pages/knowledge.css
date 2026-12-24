@@ -1,5 +1,7 @@
 .knowledge { overflow-wrap: anywhere; }
-.knowledge summary { cursor: pointer; color: var(--color-link); font-weight: 600; padding: 12px 0; }
+.knowledge > .button, .knowledge article > .button { margin: 12px 0; }
+.knowledge h2 { margin-top: 16px; }
+.knowledge .badge { margin-bottom: 8px; }
 .knowledge fieldset { min-width: 0; border: 0; padding: 0; }
 .knowledge label { display: block; margin: 14px 0; }
 .knowledge textarea.text-input { height: auto; min-height: 110px; }

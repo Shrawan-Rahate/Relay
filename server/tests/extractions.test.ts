@@ -332,3 +332,42 @@ test("overlapping identical calls reserve one run, stale reservations recover an
   assert.equal((await request(app).post(`/api/projects/${projectId}/extractions`).set("Cookie",other.cookie).send({documentIds:[id]})).status,429);
   assert.equal(calls,2);
 }));
+
+test("overlapping identical requests reserve one provider call", async () => {
+  const actor = await fixture(prisma);
+  const member = await prisma.projectMember.findFirstOrThrow({where:{projectId:actor.projectId}});
+  function barrier() {
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done });
+    return {promise, resolve};
+  }
+  const started = barrier();
+  const release = barrier();
+  let calls = 0;
+  const app = createApp(prisma, mockOptions(async () => {
+    calls++;
+    started.resolve();
+    await release.promise;
+    return {text: JSON.stringify({claims:[]})};
+  }));
+  try {
+    const id = await source(app,actor);
+    const extract = () => request(app).post(`/api/projects/${actor.projectId}/extractions`)
+      .set("Cookie",actor.cookie).send({documentIds:[id]}).timeout(5000);
+    const first = extract().then(response=>response);
+    try {
+      await Promise.race([started.promise,first]);
+      const duplicate = await extract();
+      assert.equal(duplicate.status,409);
+      assert.equal(duplicate.body.error.code,"EXTRACTION_RUNNING");
+    } finally {
+      release.resolve();
+      assert.equal((await first).status,201);
+    }
+    assert.equal(calls,1);
+  } finally {
+    await prisma.extractionRun.deleteMany({where:{projectId:actor.projectId}});
+    await prisma.project.delete({where:{id:actor.projectId}});
+    await prisma.user.delete({where:{id:member.userId}});
+  }
+});
