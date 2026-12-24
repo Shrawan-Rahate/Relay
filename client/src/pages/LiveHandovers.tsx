@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Handover, HandoverDetailResponse, HandoverSummary, PublishedEvidence, PublishedReview } from '../../../shared/api-types';
 import { Badge, Button } from '../components/ui';
 import { LiveWorkflowBoundary, useWorkflowTicket, WorkflowError, type WorkflowContext, type WorkflowProps } from '../components/LiveWorkflow';
-import { acknowledgeHandover, fetchHandover, fetchHandovers, handoverError, publishHandover, readPublishedEvidence } from '../lib/handover-api';
+import { fetchPreview, acknowledgeHandover, fetchHandover, fetchHandovers, handoverError, publishHandover, readPublishedEvidence } from '../lib/handover-api';
 import './live-handovers.css';
 
 type Props = WorkflowProps & { currentUserId: string; successor?: boolean };
@@ -25,19 +25,32 @@ function HandoverWorkspace({ context, currentUserId, successor }: { context: Wor
     return () => { active = false; };
   }, [before, revision]);
   const refresh = () => { setPages([undefined]); setRevision(value => value + 1); };
+  const [preview,setPreview]=useState<Awaited<ReturnType<typeof fetchPreview>>>();
+  useEffect(()=>{
+    if(!confirming) return;
+    let active=true;
+    fetchPreview(context.api,context.project).then(value=>{if(active)setPreview(value)}).catch(error=>{
+      if(active) { setConfirming(false);context.fail(error,()=>setMutationError(handoverError(error))); }
+    });
+    return ()=>{active=false};
+  },[confirming]);
   const publish = async () => {
-    if (submitting.current || !confirming || blocked || loading || context.project.role !== 'REVIEWER') return;
+    if (!preview?.ready || submitting.current || !confirming || blocked || loading || context.project.role !== 'REVIEWER') return;
     const current = ticket(); submitting.current = true; setPending(true); setMutationError(''); setSuccess('');
     try {
-      const handover = await publishHandover(context.api, context.project);
+      const handover = await publishHandover(context.api, context.project, preview.digest);
       if (current()) { setSuccess(`Published version ${handover.version} successfully.`); setSelected(handover); setConfirming(false); refresh(); }
     } catch (error) { if (current()) { setBlocked(true); setConfirming(false); context.fail(error, () => setMutationError(handoverError(error))); } }
     finally { submitting.current = false; if (current()) setPending(false); }
   };
   return <div className="feature-page live-workflow live-handovers"><div className="page-heading"><h1>{successor ? 'Incoming Successor Workspace' : 'Verified Handover'}</h1><p>{context.project.name} · LIVE</p></div>
     <p>Read immutable published knowledge, its human review provenance, and what remains unknown. Unverified AI claims are not confirmed knowledge.</p>
-    <div className="workflow-actions"><Button disabled={pending || loading} onClick={() => { setConfirming(false); refresh(); }}>Refresh versions</Button>{context.project.role === 'REVIEWER' && <Button variant="primary" disabled={pending || loading || blocked || !!listError} onClick={() => { setConfirming(true); setSuccess(''); setMutationError(''); }}>Publish new version</Button>}</div>
-    {confirming && <section className="workflow-detail" aria-label="Confirm handover publication"><h2>Publish a new immutable version?</h2><p>The backend will build this snapshot from human-approved or edited answers, open UNKNOWN gaps, and explicit next actions. Previous versions will remain unchanged. Deferred and rejected answers are not confirmed knowledge.</p><div className="workflow-actions"><Button variant="primary" disabled={pending} onClick={() => void publish()}>Confirm publication</Button><Button disabled={pending} onClick={() => setConfirming(false)}>Cancel publication</Button></div></section>}
+    <div className="workflow-actions"><Button disabled={pending || loading} onClick={() => { setConfirming(false); refresh(); }}>Refresh versions</Button>{context.project.role === 'REVIEWER' && <Button variant="primary" disabled={pending || loading || blocked || !!listError} onClick={() => { setPreview(undefined); setConfirming(true); setSuccess(''); setMutationError(''); }}>Publish new version</Button>}</div>
+    {confirming && <section className="workflow-detail" aria-label="Confirm handover publication"><h2>Publish a new immutable version?</h2>{!preview?<p role="status">Preparing preview…</p>:<>
+      <p>Version {preview.version} · {preview.content.confirmedKnowledge.length} confirmed · {preview.content.unresolvedGaps.length} open questions · {preview.content.nextActions.length} actions</p>
+      {!preview.ready && <p role="alert">Approve at least one knowledge item before publishing.</p>}
+      <Contents content={preview.content} context={context}/>
+      </>}<div className="workflow-actions"><Button variant="primary" disabled={pending || !preview?.ready} onClick={() => void publish()}>Confirm publication</Button><Button disabled={pending} onClick={() => setConfirming(false)}>Cancel publication</Button></div></section>}
     {pending && <p role="status">Saving…</p>}{success && <p role="status">{success}</p>}<WorkflowError message={mutationError} />
     <section aria-label="Published handover versions"><h2>Published versions</h2><p>Page {pages.length} · Newest first</p>
       {loading ? <p role="status">Loading published versions…</p> : listError ? <WorkflowError message={listError} retry={refresh} /> : versions.length === 0 ? <p>No published handovers on this page.</p> : <ul className="handover-version-list">{versions.map(snapshot => <li key={snapshot.id}><div><strong>Version {snapshot.version}</strong><p><time dateTime={snapshot.publishedAt}>{snapshot.publishedAt}</time></p></div><Button disabled={pending} aria-pressed={selected?.id === snapshot.id} onClick={() => setSelected(snapshot)}>Read version {snapshot.version}</Button></li>)}</ul>}
@@ -85,15 +98,18 @@ function SnapshotContent({ handover, context }: { handover: Handover; context: W
   const content = handover.content;
   return <><h2>Published version {handover.version}</h2><dl className="project-facts"><div><dt>Published</dt><dd><time dateTime={handover.publishedAt}>{handover.publishedAt}</time></dd></div><div><dt>Snapshot ID</dt><dd>{handover.id}</dd></div><div><dt>Published by</dt><dd>{handover.authorId}</dd></div><div><dt>Content SHA-256</dt><dd className="handover-hash">{handover.contentSha256}</dd></div></dl>
     <p>This published snapshot is immutable. Current source documents may have changed since its evidence was recorded.</p>
-    <section className="handover-section"><h3>Confirmed knowledge</h3>{content.confirmedKnowledge.length === 0 ? <p>No confirmed knowledge in this snapshot.</p> : content.confirmedKnowledge.map(item => <article className="handover-knowledge" key={`${item.gapId}:${item.answerId}`}><Badge>CONFIRMED</Badge><p className="preserve-text">{item.text}</p><p>Gap: {item.gapId} · Answer: {item.answerId}</p><ReviewProvenance review={item.review} /><EvidenceList evidence={item.evidence} context={context} /></article>)}</section>
+    <Contents content={content} context={context}/></>;
+}
+function Contents({content,context}:{content:Handover['content'];context:WorkflowContext}){
+  return <><section className="handover-section"><h3>Confirmed knowledge</h3>{content.confirmedKnowledge.length === 0 ? <p>No confirmed knowledge in this snapshot.</p> : content.confirmedKnowledge.map(item => <article className="handover-knowledge" key={`${item.gapId}:${item.answerId}`}><Badge>CONFIRMED</Badge> <Badge>{item.basis==='SOURCE'?'Source-supported':item.basis==='ATTESTATION'?'Human attestation':'Legacy review'}</Badge>{item.basis==='ATTESTATION'&&item.evidence.length>0&&<p>Original citations are context only. They do not verify the correction.</p>}<p className="preserve-text">{item.text}</p>{item.gapId?<p>Gap: {item.gapId} · Answer: {item.answerId}</p>:<p>Direct submission · {item.submissionId}</p>}<ReviewProvenance review={item.review} /><EvidenceList evidence={item.evidence} context={context} /></article>)}</section>
     <section className="handover-section"><h3>Unresolved gaps</h3>{content.unresolvedGaps.length === 0 ? <p>No unresolved gaps recorded in this snapshot.</p> : content.unresolvedGaps.map(gap => <article className="handover-unknown" key={gap.gapId}><Badge>UNKNOWN</Badge><h4>{gap.question}</h4><p>{gap.category.replaceAll('_', ' ')} · Gap {gap.gapId}</p></article>)}</section>
-    <section className="handover-section"><h3>Explicit next actions</h3>{content.nextActions.length === 0 ? <p>No explicit next actions in this snapshot.</p> : <ol className="handover-actions">{content.nextActions.map((action, index) => <li key={`${action.answerId}:${index}`} value={action.order}><p className="preserve-text">{action.text}</p><p>Answer: {action.answerId} · Review decision: {action.reviewDecisionId}{action.lineNumber !== undefined ? ` · Line ${action.lineNumber}` : ''}</p>{action.review && <ReviewProvenance review={action.review} />}{action.evidence && <EvidenceList evidence={action.evidence} context={context} />}</li>)}</ol>}</section>
+    <section className="handover-section"><h3>Explicit next actions</h3>{content.nextActions.length === 0 ? <p>No explicit next actions in this snapshot.</p> : <ol className="handover-actions">{content.nextActions.map((action, index) => <li key={`${action.answerId}:${index}`} value={action.order}><p className="preserve-text">{action.text}</p>{action.owner&&<p>Owner · {action.owner}</p>}{action.due&&<p>Due · {action.due}</p>}<p>Answer: {action.answerId} · Review decision: {action.reviewDecisionId}{action.lineNumber !== undefined ? ` · Line ${action.lineNumber}` : ''}</p>{action.review && <ReviewProvenance review={action.review} />}{action.evidence && <EvidenceList evidence={action.evidence} context={context} />}</li>)}</ol>}</section>
   </>;
 }
 function ReviewProvenance({ review }: { review: PublishedReview }) {
   return <details className="handover-provenance"><summary>Human review · {review.action}</summary><dl className="project-facts"><div><dt>Reviewer</dt><dd>{review.reviewerName ?? review.reviewerId}</dd></div><div><dt>Reviewer ID</dt><dd>{review.reviewerId}</dd></div><div><dt>Decision</dt><dd>{review.decisionId} · Sequence {review.sequence}</dd></div><div><dt>Reviewed</dt><dd>{review.reviewedAt}</dd></div></dl></details>;
 }
-function EvidenceList({ evidence, context }: { evidence: PublishedEvidence[]; context: WorkflowContext }) {
+export function EvidenceList({ evidence, context }: { evidence: PublishedEvidence[]; context: WorkflowContext }) {
   return <section aria-label="Published supporting evidence"><h4>Supporting evidence</h4>{evidence.length === 0 ? <p>No evidence attached to this published item.</p> : evidence.map(item => <Evidence key={item.evidenceId} evidence={item} context={context} />)}</section>;
 }
 function Evidence({ evidence, context }: { evidence: PublishedEvidence; context: WorkflowContext }) {

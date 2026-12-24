@@ -74,7 +74,7 @@ export interface KnowledgeGap extends Timestamps {
   id: UUID; projectId: UUID; category: GapCategory; status: GapStatus; question: string;
   fingerprint: string; provenance: JsonValue; claimLinks: GapClaimLink[]; claimIds: UUID[];
 }
-export interface GapScanResponse { gaps: KnowledgeGap[]; createdCount: number; existingCount: number; scannedClaimCount: number }
+export interface GapScanResponse { nextCursor?:UUID|null; gaps: KnowledgeGap[]; createdCount: number; existingCount: number; scannedClaimCount: number }
 export interface AnswerRequest { answerText: string; evidence?: { documentId: UUID; quote: string }[] }
 export interface AnswerEvidence extends Quote {
   id: UUID; responseId: UUID; projectId: UUID; documentSha256: string; createdAt: ISODateTime;
@@ -103,10 +103,12 @@ export interface PublishedReview {
 /** Old immutable snapshots predate navigation fields; new publications include all of them. */
 export interface PublishedEvidence extends Quote, Partial<EvidenceReference> { evidenceId: UUID; documentSha256: string }
 export interface ConfirmedKnowledge {
-  status: "CONFIRMED"; gapId: UUID; answerId: UUID; text: string; review: PublishedReview; evidence: PublishedEvidence[];
+  basis?: "SOURCE" | "ATTESTATION"; submissionId?: UUID; claimId?:UUID|null;
+  status: "CONFIRMED"; gapId: UUID | null; answerId: UUID; text: string; review: PublishedReview; evidence: PublishedEvidence[];
 }
 export interface UnknownGap { status: "UNKNOWN"; gapId: UUID; category: GapCategory; question: string }
 export interface NextAction {
+  owner?: string; due?: string;
   text: string; answerId: UUID; reviewDecisionId: UUID;
   /** Added after initial immutable snapshots; absent on older versions. */
   order?: number; lineNumber?: number; review?: PublishedReview; evidence?: PublishedEvidence[];
@@ -152,6 +154,11 @@ export interface Contract<Request, Response, Query = never, Status extends numbe
   request: Request; response: Response; query: Query; successStatus: Status;
 }
 export interface ApiContracts {
+  "GET /api/projects/:id/overview": Contract<never, ProjectOverview>;
+  "GET /api/projects/:id/handovers/preview": Contract<never, PublicationPreview>;
+  "GET /api/projects/:id/knowledge": Contract<never, {submissions: Submission[]; nextCursor:UUID|null}, {cursor?:UUID}>;
+  "POST /api/auth/logout-all": Contract<never, void, never, 204>;
+  "GET /api/ready": Contract<never, {status:'ready'}>;
   "GET /api/health": Contract<never, HealthResponse>;
   "POST /api/auth/register": Contract<RegisterRequest, { user: User }, never, 201>;
   "POST /api/auth/login": Contract<LoginRequest, { user: User }>;
@@ -189,3 +196,15 @@ export type ApiEndpoint = keyof ApiContracts;
 export type ApiRequest<E extends ApiEndpoint> = ApiContracts[E]["request"];
 export type ApiResponse<E extends ApiEndpoint> = ApiContracts[E]["response"];
 export type ApiQuery<E extends ApiEndpoint> = ApiContracts[E]["query"];
+
+export type ProjectOverview = {projectId: UUID; version:number; open:number} & (
+  | {role:"REVIEWER"; submissions:number; answers:number; members:number; receipts:number}
+  | {role:"OUTGOING"; submissions:number; answers:number; sources:number; claims:number; waiting:number}
+  | {role:"INCOMING"; confirmed:number; unknown:number; actions:number; acknowledged:boolean}
+);
+export interface Submission {
+  id: UUID; projectId: UUID; authorId: UUID; text:string; claimId:UUID|null;
+  evidence: PublishedEvidence[]; actions: {text:string; owner?:string; due?:string}[];
+  reviews: {action:ReviewAction; correctedText:string|null; reason?:string|null; createdAt:string}[];
+}
+export interface PublicationPreview { version:number; content:HandoverContent; digest:string; ready:boolean }

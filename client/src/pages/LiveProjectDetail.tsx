@@ -56,6 +56,17 @@ function ProjectDetail({ project, api, refreshAccess, currentUserId }: Props) {
     if (Object.keys(issues).length) return;
     void mutate(() => addMember(api, project, input), 'Member added.');
   };
+  function save(event:FormEvent<HTMLFormElement>, member?:ProjectMember) {
+    event.preventDefault();
+    const values=Object.fromEntries(new FormData(event.currentTarget));
+    if(member && values.role===member.role)return;
+    const path='/api/projects/'+project.id+(member?'/members/'+member.id:'');
+    void mutate(async()=>{
+      const result=await api.request<{member?:ProjectMember;project?:{id:string}}>(path,{method:'PATCH',body:JSON.stringify(values)});
+      if(member ? result.member?.id!==member.id || result.member.role!==values.role : result.project?.id!==project.id) throw Error();
+      if(!member)refreshAccess();
+    },member?'Role updated.':'Project updated.',!!member && member.userId===currentUserId);
+  }
   const reviewers = members.filter(member => member.role === 'REVIEWER').length;
   return <div className="feature-page project-detail-page live-workflow live-members"><div className="page-heading"><h1>{project.name}</h1><p>Project & members · LIVE</p></div>
     <section><h2>Project information</h2><p className="project-description preserve-text">{project.description || 'No project description provided.'}</p>
@@ -64,11 +75,23 @@ function ProjectDetail({ project, api, refreshAccess, currentUserId }: Props) {
       {project.role !== 'REVIEWER' ? <p>Only reviewers can view the member list and manage memberships. Your project role is {roleLabels[project.role]}.</p> : <>
         {error && <p role="alert" className="field-error">{error}</p>}{success && <p role="status">{success}</p>}
         {denied ? <Button onClick={refreshAccess}>Refresh project access</Button> : <>
+          <details><summary>Edit project</summary>
+            <form key={project.updatedAt} onSubmit={event=>save(event)}>
+              <label>Project name<input required maxLength={200} name="name" className="text-input" defaultValue={project.name}/></label>
+              <label>Description<textarea name="description" className="text-input" maxLength={5000} defaultValue={project.description??''}/></label>
+              <Button type="submit" disabled={pending||!loaded}>Save project</Button>
+            </form>
+          </details>
           <Button disabled={pending || loading} onClick={() => { setError(''); setSuccess(''); setRemoving(null); void load(); }}>Refresh members</Button>
           {loading ? <p role="status">Loading members…</p> : !loaded ? null : members.length === 0 ? <p>No members returned for this project.</p> : <ul className="member-list">{members.map(member => {
             const lastReviewer = member.role === 'REVIEWER' && reviewers <= 1;
             return <li key={member.id}><div className="member-identity"><strong>{member.user.name || 'Name not provided'}</strong><p>{member.user.email}</p><p>{roleLabels[member.role]}{member.userId === currentUserId ? ' · You' : ''}</p><details><summary>Membership details</summary><dl><dt>Membership ID</dt><dd>{member.id}</dd><dt>Joined</dt><dd>{member.createdAt}</dd><dt>Updated</dt><dd>{member.updatedAt}</dd></dl></details>
-              {lastReviewer && <p className="field-help">The final reviewer cannot be removed.</p>}</div><Button disabled={pending || lastReviewer} aria-label={`Remove ${member.user.email}`} onClick={() => setRemoving(member)}>Remove</Button></li>;
+              {lastReviewer && <p className="field-help">The final reviewer cannot be removed.</p>}</div>
+              <form onSubmit={event=>save(event,member)}>
+                <select disabled={pending||lastReviewer} aria-label={'Role for '+member.user.email} name="role" defaultValue={member.role} className="text-input">{Object.entries(roleLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select>
+                <Button disabled={pending||lastReviewer}>Update role</Button>
+              </form>
+              <Button disabled={pending || lastReviewer} aria-label={`Remove ${member.user.email}`} onClick={() => setRemoving(member)}>Remove</Button></li>;
           })}</ul>}
           {removing && <section aria-label="Confirm member removal"><h3>Remove {removing.user.email}?</h3><p>This removes their access to this project.{removing.userId === currentUserId ? ' You will lose access to this project.' : ''}</p><Button disabled={pending} onClick={() => void mutate(() => removeMember(api, project, removing.id), 'Member removed.', removing.userId === currentUserId)}>Confirm removal</Button><Button disabled={pending} onClick={() => setRemoving(null)}>Cancel removal</Button></section>}
           <section className="member-form-card" aria-labelledby="member-form-title"><header><h3 id="member-form-title">Add a registered member</h3><p>Use an existing Relay user's email. They must have signed in to Relay. This does not create an account or send an invitation.</p></header>

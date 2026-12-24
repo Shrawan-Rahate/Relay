@@ -31,7 +31,7 @@ function checkHandover(value: Handover, projectId: string) {
   checkSummary(value, projectId); const content = value.content;
   if (!content || content.schemaVersion !== 1 || content.publishedAt !== value.publishedAt || !Array.isArray(content.confirmedKnowledge) || !Array.isArray(content.unresolvedGaps) || !Array.isArray(content.nextActions)) throw invalidWorkflow();
   for (const item of content.confirmedKnowledge) {
-    if (!item || item.status !== 'CONFIRMED' || !uuid.test(item.gapId) || !uuid.test(item.answerId) || typeof item.text !== 'string' || !item.text.trim() || !Array.isArray(item.evidence)) throw invalidWorkflow();
+    if (!item || item.status !== 'CONFIRMED' || (item.gapId === null ? item.submissionId!==item.answerId : !uuid.test(item.gapId)) || !uuid.test(item.answerId) || typeof item.text !== 'string' || !item.text.trim() || !Array.isArray(item.evidence)) throw invalidWorkflow();
     checkReview(item.review); item.evidence.forEach(e => checkEvidence(e, projectId));
   }
   for (const gap of content.unresolvedGaps) if (!gap || gap.status !== 'UNKNOWN' || !uuid.test(gap.gapId) || !gapCategories.includes(gap.category) || typeof gap.question !== 'string') throw invalidWorkflow();
@@ -57,9 +57,16 @@ export async function fetchHandovers(api: RelayApi, project: Project, beforeVers
   if (body.nextBeforeVersion !== null && (!positive(body.nextBeforeVersion) || body.nextBeforeVersion !== previous || !body.handovers.length)) throw invalidWorkflow();
   return body;
 }
-export async function publishHandover(api: RelayApi, project: Project) {
+export async function fetchPreview(api:RelayApi, project:Project) {
+  requireRole(project,'REVIEWER');
+  const result=await api.request<import('../../../shared/api-types').PublicationPreview>(base(project)+'/handovers/preview',{signal:AbortSignal.timeout(45_000)});
+  if(!positive(result?.version)||!result.content||!Array.isArray(result.content.confirmedKnowledge)||!Array.isArray(result.content.nextActions)
+    ||!Array.isArray(result.content.unresolvedGaps)||result.ready!==(result.content.confirmedKnowledge.length>0)||!/^[0-9a-f]{64}$/.test(result.digest)) throw invalidWorkflow();
+  return result;
+}
+export async function publishHandover(api: RelayApi, project: Project, digest?:string) {
   requireRole(project, 'REVIEWER');
-  const body = await api.request<{ handover: Handover }>(`${base(project)}/handovers`, { method: 'POST', body: '{}', signal: AbortSignal.timeout(45_000) });
+  const body = await api.request<{ handover: Handover }>(`${base(project)}/handovers`, { method: 'POST', body: JSON.stringify({digest}), signal: AbortSignal.timeout(45_000) });
   checkHandover(body?.handover, project.id); return body.handover;
 }
 export async function fetchHandover(api: RelayApi, project: Project, snapshot: HandoverSummary, currentUserId: string, receiptCursor?: string): Promise<HandoverDetailResponse> {

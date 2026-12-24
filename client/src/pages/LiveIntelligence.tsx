@@ -30,6 +30,7 @@ function IntelligenceWorkspace({ context }: { context: WorkflowContext }) {
     {canExtract ? <section aria-labelledby="document-selection"><h2 id="document-selection">Choose source documents</h2>
       <DocumentPicker key={pickerVersion} context={context} selected={selected} disabled={busy} onSelect={(doc, checked) => setSelected(previous => { const next = { ...previous }; if (checked) next[doc.id] = doc; else delete next[doc.id]; return next; })} />
       <div className="workflow-actions"><Button disabled={busy} onClick={() => { setSelected({}); setPickerVersion(value => value + 1); }}>Refresh source documents</Button><Button variant="primary" disabled={!valid || busy} onClick={() => void extract()}>Extract claims</Button></div>
+      <p>Extraction sends selected content to Google Gemini. Check for sensitive data before continuing. Identical results are reused for one minute.</p>
       <p className="field-help">{documents.length} documents selected · {bytes} UTF-8 bytes. Maximum 20 documents and 100,000 bytes. Extraction can take up to 30 seconds.</p>
       {!valid && documents.length > 0 && <p role="alert">Select no more than 20 documents totaling at most 100,000 UTF-8 bytes.</p>}
     </section> : <p>Read-only access. Only reviewers and outgoing members can extract claims.</p>}

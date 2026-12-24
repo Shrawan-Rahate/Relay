@@ -5,9 +5,10 @@ export type ProjectPreview = Pick<Project, 'id' | 'name' | 'description'> & { or
 export const sampleProject: ProjectPreview = { id: project.id, name: project.name, description: project.description, origin: 'fixture' };
 export type RoleView = ProjectRole | 'ALL_DEMO';
 export const roleLabels: Record<ProjectRole, string> = { REVIEWER: 'Reviewer', OUTGOING: 'Outgoing', INCOMING: 'Incoming' };
-export type ProjectPage = 'overview' | 'sources' | 'intelligence' | 'gaps' | 'clarifications' | 'reviews' | 'handover' | 'successor' | 'project-detail';
+export type ProjectPage = 'overview' | 'knowledge' | 'sources' | 'intelligence' | 'gaps' | 'clarifications' | 'reviews' | 'handover' | 'successor' | 'project-detail';
 export const projectPages: { id: ProjectPage; label: string; roles: ProjectRole[] }[] = [
   { id: 'overview', label: 'Overview', roles: ['REVIEWER', 'OUTGOING', 'INCOMING'] },
+  { id: 'knowledge', label: 'Knowledge verification', roles: ['REVIEWER','OUTGOING'] },
   { id: 'sources', label: 'Source Manager', roles: ['REVIEWER', 'OUTGOING', 'INCOMING'] },
   { id: 'intelligence', label: 'AI Intelligence', roles: ['REVIEWER', 'OUTGOING'] },
   { id: 'gaps', label: 'Knowledge gaps', roles: ['REVIEWER', 'OUTGOING', 'INCOMING'] },

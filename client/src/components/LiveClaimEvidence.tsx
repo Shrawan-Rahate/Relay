@@ -4,11 +4,25 @@ import { fetchEvidenceDocument, claimTypes } from '../lib/workflow-api';
 import { Badge, Button } from './ui';
 import { Provenance, useWorkflowTicket, WorkflowError, type WorkflowContext } from './LiveWorkflow';
 
+function Nominate({context,claim}:{context:WorkflowContext;claim:ListedClaim}){
+  const [state,setState]=useState(''), [error,setError]=useState('');
+  const ticket=useWorkflowTicket();
+  async function submit(){
+    const active=ticket(); setState('Submitting…'); setError('');
+    try {
+      const result=await context.api.request<{submission:{claimId:string;projectId:string}}>('/api/projects/'+context.project.id+'/knowledge',{method:'POST',body:JSON.stringify({claimId:claim.id})});
+      if(result?.submission?.claimId!==claim.id || result.submission.projectId!==context.project.id) throw Error();
+      if(active())setState('Submitted for human review');
+    } catch(err){if(active()){setState('');context.fail(err,setError)}}
+  }
+  return <div><Button disabled={!!state} onClick={()=>void submit()}>Nominate for verification</Button> <span role="status">{state}</span><WorkflowError message={error}/></div>
+}
 export function ClaimGroups({ claims, context }: { claims: ListedClaim[]; context: WorkflowContext }) {
   return <>{claimTypes.map(type => {
     const group = claims.filter(claim => claim.type === type);
     return group.length ? <section className="claim-group" key={type}><h3>{type}</h3>{group.map(claim => <article className="claim-item" key={claim.id}>
       <Badge>{claim.status}</Badge><p className="preserve-text">{claim.text}</p>
+      {context.project.role!=='INCOMING' && <Nominate context={context} claim={claim}/>}
       <p>Provider: {claim.run.provider} · Model: {claim.run.model} · Version: {claim.run.modelVersion ?? 'Not supplied'}</p><Provenance value={claim.run.provenance} />
       {claim.evidence.length === 0 ? <p>No evidence was returned for this claim.</p> : claim.evidence.map(e => <Evidence key={e.id} evidence={e} context={context} />)}
     </article>)}</section> : null;

@@ -41,5 +41,5 @@ it('uses refreshed backend roles and removes Overview after membership is revoke
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Read handover' })).toBeNull());
   await waitFor(() => expect(screen.queryByText('Membership test · Incoming')).toBeNull());
   expect(controller.getSnapshot().status).toBe('authenticated');
-  expect(requests.every(path => path === '/api/auth/me' || path === '/api/projects' || path === '/api/projects/22222222-2222-4222-8222-222222222222')).toBe(true);
+  expect(requests.every(path => path === '/api/projects/22222222-2222-4222-8222-222222222222/overview' || path === '/api/auth/me' || path === '/api/projects' || path === '/api/projects/22222222-2222-4222-8222-222222222222')).toBe(true);
 });

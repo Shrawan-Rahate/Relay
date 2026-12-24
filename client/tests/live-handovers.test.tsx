@@ -8,7 +8,7 @@ import LiveHandovers from '../src/pages/LiveHandovers';
 import { ids, json, project, source, quote } from './workflow-fixtures';
 import { incomingId, older, published, receipt } from './handover-fixtures';
 afterEach(cleanup);
-const defaults = (path: string, role: ProjectRole = 'REVIEWER') => path.includes('/documents/') ? json({ document: source.documents[0] }) : path.includes('/handovers?') ? json({ handovers: [published, older], nextBeforeVersion: null }) : json(role === 'REVIEWER' ? { handover: path.includes(older.id) ? older : published, receipts: [], nextReceiptCursor: null } : { handover: path.includes(older.id) ? older : published, receipt: null });
+const defaults = (path: string, role: ProjectRole = 'REVIEWER') => path.endsWith('/preview') ? json({version:2,content:published.content,ready:true,digest:'a'.repeat(64)}) : path.includes('/documents/') ? json({ document: source.documents[0] }) : path.includes('/handovers?') ? json({ handovers: [published, older], nextBeforeVersion: null }) : json(role === 'REVIEWER' ? { handover: path.includes(older.id) ? older : published, receipts: [], nextReceiptCursor: null } : { handover: path.includes(older.id) ? older : published, receipt: null });
 function mount(fetcher: typeof fetch, role: ProjectRole = 'REVIEWER') { return render(<LiveHandovers project={{ ...project, role }} api={new RelayApi('', fetcher)} currentUserId={incomingId} refreshAccess={() => {}} successor={role === 'INCOMING'} />); }
 async function open(version = 2) { await userEvent.click(await screen.findByRole('button', { name: `Read version ${version}` })); await screen.findByRole('heading', { name: `Published version ${version}` }); }
 it('publishes only after confirmation, sends no content and refreshes after success', async () => {
@@ -22,7 +22,7 @@ it('publishes only after confirmation, sends no content and refreshes after succ
   expect(fetcher.mock.calls.filter(([p]) => String(p).includes('/handovers?'))).toHaveLength(1);
   finish(json({ handover: published }, 201)); await screen.findByText(/Published version 2 successfully/);
   await waitFor(() => expect(fetcher.mock.calls.filter(([p]) => String(p).includes('/handovers?'))).toHaveLength(2));
-  expect(fetcher.mock.calls.find(([, init]) => init?.method === 'POST')?.[1]?.body).toBe('{}');
+  expect(fetcher.mock.calls.find(([, init]) => init?.method === 'POST')?.[1]?.body).toBe(JSON.stringify({digest:'a'.repeat(64)}));
 });
 it('displays frozen reviewed knowledge, UNKNOWN gaps, explicit actions and older empty versions', async () => {
   mount(async path => defaults(String(path))); await open();

@@ -4,6 +4,7 @@ import type { CreateProjectRequest, Project } from '../../shared/api-types';
 import { useAuth } from './auth/context';
 import { ApiError, RelayApi, projectFrom } from './lib/api';
 import Auth from './pages/Auth';
+import LiveKnowledge from './pages/LiveKnowledge';
 import LiveProjects from './pages/LiveProjects';
 import LiveProjectDetail from './pages/LiveProjectDetail';
 import LiveOverview from './pages/LiveOverview';
@@ -38,7 +39,7 @@ export default function LiveApp({ onDemo, renderProjectPage }: { onDemo: () => v
   useEffect(() => {
     const becameAuthenticated = state.status === 'authenticated' && previousStatus.current !== 'authenticated';
     previousStatus.current = state.status;
-    if (becameAuthenticated || (state.status === 'authenticated' && (page === 'login' || page === 'register'))) {
+    if ((becameAuthenticated && (page === 'projects' || !state.user)) || (state.status === 'authenticated' && (page === 'login' || page === 'register'))) {
       document.title = 'Relay · Projects';
       setPage('projects'); window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#projects`);
     } else if (state.status !== 'restoring' && state.status !== 'authenticated' && page !== 'login' && page !== 'register') {
@@ -52,7 +53,16 @@ export default function LiveApp({ onDemo, renderProjectPage }: { onDemo: () => v
 
 function Workspace({ page, navigate, onLogout, renderProjectPage }: { page: Exclude<Page, 'login' | 'register'>; navigate: (page: Page) => void; onLogout: () => void; renderProjectPage?: (context: LiveProjectContext) => ReactNode }) {
   const { api, state } = useAuth();
-  const [projects, setProjects] = useState<Project[]>([]); const [selectedId, setSelectedId] = useState('');
+  const storageKey = 'relay.project.' + state.user!.id;
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [selectedId, setSelectedId] = useState(() => {
+    try { const id = sessionStorage.getItem(storageKey); return id && /^[a-f0-9-]{36}$/i.test(id) ? id : ''; }
+    catch { return ''; }
+  });
+  useEffect(() => {
+    try { if (selectedId) sessionStorage.setItem(storageKey,selectedId); else sessionStorage.removeItem(storageKey); }
+    catch { /* Browser storage is optional. */ }
+  },[selectedId,storageKey]);
   const [selected, setSelected] = useState<Project | null>(null); const [loading, setLoading] = useState(true);
   const [selectionLoading, setSelectionLoading] = useState(false); const [error, setError] = useState<string>();
   const [refresh, setRefresh] = useState(0); const [mobileOpen, setMobileOpen] = useState(false);
@@ -102,7 +112,7 @@ function Workspace({ page, navigate, onLogout, renderProjectPage }: { page: Excl
     return () => { document.body.style.overflow = overflow; document.removeEventListener('keydown', key); previous?.focus(); };
   }, [mobileOpen]);
   const go = (next: Page) => { setMobileOpen(false); navigate(next); };
-  const select = (id: string) => { setSelected(null); setSelectedId(id); go('overview'); };
+  const select = (id: string) => { if (id === selectedId) refreshAccess(); else { setSelected(null); setSelectedId(id); } go('overview'); };
   const create = async (request: CreateProjectRequest) => {
     try {
       const response = await api.request<{ project: Project }>('/api/projects', { method: 'POST', body: JSON.stringify(request) });
@@ -115,14 +125,14 @@ function Workspace({ page, navigate, onLogout, renderProjectPage }: { page: Excl
     if (error) return <div className="feature-page"><p className="field-error" role="alert">{error}</p><Button onClick={refreshAccess}>Retry project access</Button><Button onClick={() => go('projects')}>All projects</Button></div>;
     if (!selected) return <div className="feature-page"><h1>Select a project</h1><Button onClick={() => go('projects')}>All projects<ArrowRight size={18} /></Button></div>;
     if (!canViewLivePage(page, selected.role)) return <div className="feature-page"><h1>Access restricted</h1><p>Your current project role does not allow this page.</p><Button onClick={refreshAccess}>Refresh project access</Button><Button onClick={() => go('overview')}>Project overview</Button></div>;
-    if (page === 'overview') return <LiveOverview project={selected} onNavigate={go} />;
-    if (page === 'sources' || page === 'intelligence' || page === 'gaps' || page === 'clarifications' || page === 'reviews' || page === 'handover' || page === 'successor' || page === 'project-detail') return null; // Kept mounted below while membership is revalidated.
+    if (page === 'overview') return <LiveOverview key={selected.id+selected.role} api={api} project={selected} onNavigate={go} />;
+    if (page === 'knowledge' || page === 'sources' || page === 'intelligence' || page === 'gaps' || page === 'clarifications' || page === 'reviews' || page === 'handover' || page === 'successor' || page === 'project-detail') return null; // Kept mounted below while membership is revalidated.
     if (renderProjectPage) return renderProjectPage({ project: selected, page, api, refreshAccess });
-    return <div className="feature-page"><div className="page-heading"><h1>{projectPages.find(item => item.id === page)?.label}</h1><p>{selected.description || 'No project description provided.'}</p></div><dl className="project-facts"><div><dt>Your project role</dt><dd>{roleLabels[selected.role]}</dd></div><div><dt>Signed in as</dt><dd>{state.user?.email}</dd></div></dl><p className="field-help">This workflow is not connected yet. No project content is shown here. Demo workflow previews are available after signing out and choosing DEMO.</p><Button onClick={refreshAccess}>Refresh project access</Button></div>;
+    return null;
   };
   return <><a className="skip-link" href="#main" onClick={event => { event.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>{mobileOpen && <button className="sidebar-backdrop" aria-label="Close navigation" onClick={() => setMobileOpen(false)} />}
     <aside ref={sidebarRef} inert={compact && !mobileOpen} className={`sidebar ${mobileOpen ? 'is-open' : ''}`}><div className="brand"><span>relay<span className="brand-dot">.</span></span><Button variant="ghost" className="mobile-close icon-button" aria-label="Close navigation" onClick={() => setMobileOpen(false)}><X size={18} /></Button></div>
       {selected && !loading ? <ProjectNavigation mode="live" projects={projects} selected={selected} role={selected.role} page={page} onSelect={select} onNavigate={go} onProjects={() => go('projects')} /> : <button className="workspace-nav" onClick={() => go('projects')}>All projects</button>}
       <div className="sidebar-bottom"><Button onClick={refreshAccess}>Refresh access</Button><Button onClick={onLogout}>Sign out</Button><p className="sidebar-demo-help">{state.user?.email}</p></div>
-    </aside><div className="app-body" inert={mobileOpen}><header className="topbar"><Button variant="ghost" className="mobile-menu icon-button" aria-label="Open navigation" aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}><Menu size={19} /></Button><nav className="breadcrumbs" aria-label="Breadcrumb"><button onClick={() => go('projects')}>Projects</button>{selected && !loading && !selectionLoading && <span>{selected.name} · {roleLabels[selected.role]}</span>}</nav><span className="topbar-demo">LIVE</span><ThemeToggle /></header><main id="main" tabIndex={-1}>{content()}{selected && !error && (page === 'sources' || page === 'intelligence' || page === 'gaps' || page === 'clarifications' || page === 'reviews' || page === 'handover' || page === 'successor' || page === 'project-detail') && canViewLivePage(page, selected.role) && <div hidden={loading || selectionLoading} inert={loading || selectionLoading}>{page === 'sources' ? <LiveSourceManager project={selected} api={api} refreshAccess={refreshAccess} /> : page === 'intelligence' ? <LiveIntelligence project={selected} api={api} refreshAccess={refreshAccess} /> : page === 'gaps' ? <LiveKnowledgeGaps project={selected} api={api} refreshAccess={refreshAccess} /> : page === 'clarifications' ? <LiveClarifications project={selected} api={api} refreshAccess={refreshAccess} /> : page === 'reviews' ? <LiveReviewerQueue project={selected} api={api} refreshAccess={refreshAccess} /> : page === 'handover' || page === 'successor' ? <LiveHandovers project={selected} api={api} refreshAccess={refreshAccess} currentUserId={state.user!.id} successor={page === 'successor'} /> : <LiveProjectDetail project={selected} api={api} refreshAccess={refreshAccess} currentUserId={state.user?.id} />}</div>}</main></div></>;
+    </aside><div className="app-body" inert={mobileOpen}><header className="topbar"><Button variant="ghost" className="mobile-menu icon-button" aria-label="Open navigation" aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}><Menu size={19} /></Button><nav className="breadcrumbs" aria-label="Breadcrumb"><button onClick={() => go('projects')}>Projects</button>{selected && !loading && !selectionLoading && <span>{selected.name} · {roleLabels[selected.role]}</span>}</nav><span className="topbar-demo">LIVE</span><ThemeToggle /></header><main id="main" tabIndex={-1}>{content()}{selected && !error && (page === 'knowledge' || page === 'sources' || page === 'intelligence' || page === 'gaps' || page === 'clarifications' || page === 'reviews' || page === 'handover' || page === 'successor' || page === 'project-detail') && canViewLivePage(page, selected.role) && <div hidden={loading || selectionLoading} inert={loading || selectionLoading}>{page === 'knowledge' ? <LiveKnowledge project={selected} api={api} refreshAccess={refreshAccess} /> : page === 'sources' ? <LiveSourceManager project={selected} api={api} refreshAccess={refreshAccess} /> : page === 'intelligence' ? <LiveIntelligence project={selected} api={api} refreshAccess={refreshAccess} /> : page === 'gaps' ? <LiveKnowledgeGaps project={selected} api={api} refreshAccess={refreshAccess} /> : page === 'clarifications' ? <LiveClarifications project={selected} api={api} refreshAccess={refreshAccess} /> : page === 'reviews' ? <LiveReviewerQueue project={selected} api={api} refreshAccess={refreshAccess} /> : page === 'handover' || page === 'successor' ? <LiveHandovers project={selected} api={api} refreshAccess={refreshAccess} currentUserId={state.user!.id} successor={page === 'successor'} /> : <LiveProjectDetail project={selected} api={api} refreshAccess={refreshAccess} currentUserId={state.user?.id} />}</div>}</main></div></>;
 }

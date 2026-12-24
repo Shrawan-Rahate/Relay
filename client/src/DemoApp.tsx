@@ -22,13 +22,14 @@ import { gaps, sources, type DemoSource } from './data/demo';
 
 type Page = ProjectPage | 'projects' | 'login' | 'register';
 const pageLabels: Record<Page, string> = {
+  knowledge: 'Knowledge verification',
   overview: 'Overview', gaps: 'Knowledge gaps', sources: 'Source Manager', intelligence: 'AI Intelligence',
   clarifications: 'Clarifications', reviews: 'Reviewer Queue', handover: 'Verified Handover', successor: 'Successor Workspace',
   'project-detail': 'Project & members', projects: 'Projects', login: 'Login', register: 'Register',
 };
 const pageFromHash = (): Page => {
   const hash = window.location.hash.slice(1);
-  return Object.prototype.hasOwnProperty.call(pageLabels, hash) ? hash as Page : 'overview';
+  return hash !== 'knowledge' && Object.prototype.hasOwnProperty.call(pageLabels, hash) ? hash as Page : 'overview';
 };
 export default function DemoApp() {
   const [page, setPage] = useState<Page>(pageFromHash);
