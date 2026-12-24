@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { GoogleGenAI, type GenerateContentParameters } from "@google/genai";
 import { Router, type ErrorRequestHandler } from "express";
 import { z } from "zod";
@@ -84,14 +85,37 @@ export function createExtractionsRouter(db: ExtractionsDatabase, options: Extrac
     if (!parsed.success) throw new ExtractionError(400, "INVALID_INPUT", "Select 1 to 20 unique document IDs");
     const model = options.geminiModel ?? process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite";
     if (!/^[a-zA-Z0-9._/-]{1,200}$/.test(model)) throw new ExtractionError(503, "AI_CONFIGURATION_ERROR", "GEMINI_MODEL is invalid");
-    const { documents, run } = await locked(db, projectId, userId, async tx => {
+    const reservation = await locked(db, projectId, userId, async tx => {
       const documents = await tx.sourceDocument.findMany({ where: { projectId, id: { in: parsed.data.documentIds } }, orderBy: { id: "asc" } });
       if (documents.length !== parsed.data.documentIds.length) throw missing();
       if (documents.reduce((size, doc) => size + Buffer.byteLength(doc.content, "utf8"), 0) > 100_000) throw new ExtractionError(413, "INPUT_TOO_LARGE", "Selected documents exceed 100000 bytes");
-      const run = await tx.extractionRun.create({ data: { projectId, requestedById: userId, model,
+      // Serialize the user's budget across projects as well as each project's admissions.
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id"=${userId}::uuid FOR UPDATE`;
+      const requestKey = createHash("sha256").update(JSON.stringify([model, documents.map(d => [d.id,d.sha256])])).digest("hex");
+      const now = Date.now();
+      await tx.extractionRun.updateMany({ where: { OR: [{projectId},{requestedById:userId}], status:"RUNNING",
+        startedAt:{lt:new Date(now-120_000)} }, data:{ status:"FAILED", completedAt:new Date(now), errorCode:"INTERRUPTED", errorMessage:"Run expired before completion" } });
+      const previous = await tx.extractionRun.findFirst({ where: { projectId, requestKey,
+        OR: [{status:"RUNNING"},{status:"SUCCEEDED",completedAt:{gte:new Date(now-60_000)}}] },
+        orderBy:{startedAt:"desc"}, include:{claims:{include:evidenceInclude}} });
+      if (previous?.status === "RUNNING") throw new ExtractionError(409,"EXTRACTION_RUNNING","Identical extraction in progress");
+      if (previous) return { cached:previous };
+      const startedAt = {gte:new Date(now-3600_000)};
+      for (const [scope, hourly, concurrent] of [[{requestedById:userId},30,2],[{projectId},100,4]] as const) {
+        if (await tx.extractionRun.count({where:{...scope,startedAt}}) >= hourly ||
+          await tx.extractionRun.count({where:{...scope,status:"RUNNING"}}) >= concurrent)
+          throw new ExtractionError(429,"RATE_LIMITED","Extraction quota reached");
+      }
+      const run = await tx.extractionRun.create({ data: { projectId, requestKey, requestedById: userId, model,
         provenance: { method: "ai_extractive", promptVersion: "1", documents: documents.map(doc => ({ documentId: doc.id, sha256: doc.sha256 })) } } });
       return { documents, run };
     });
+    if (reservation.cached) {
+      const cached = reservation.cached;
+      res.status(200).json({ run: { ...cached, claims: cached.claims.map(c => withEvidenceReferences(c, projectId)) } });
+      return;
+    }
+    const {documents,run} = reservation;
     try {
       const apiKey = options.geminiApiKey ?? process.env.GEMINI_API_KEY;
       if (!apiKey?.trim()) throw new ExtractionError(503, "AI_NOT_CONFIGURED", "GEMINI_API_KEY is required for extraction");
@@ -182,14 +206,14 @@ export function createExtractionsRouter(db: ExtractionsDatabase, options: Extrac
         const current = await tx.sourceDocument.findMany({ where: { projectId, id: { in: parsed.data.documentIds } } });
         if (current.length !== documents.length || current.some(doc => doc.content !== byId.get(doc.id)?.content || doc.sha256 !== byId.get(doc.id)?.sha256)) throw new ExtractionError(409, "SOURCE_CHANGED", "Selected documents changed during extraction");
         // Nested writes are atomic even when the caller already owns a transaction.
-        return tx.extractionRun.update({ where: { id: run.id, projectId }, data: {
+        return tx.extractionRun.update({ where: { id: run.id, projectId, status: "RUNNING" }, data: {
           status: "SUCCEEDED", completedAt: new Date(), modelVersion: response.modelVersion?.slice(0, 200), claims: { create: claims },
         }, include: { claims: { include: evidenceInclude } } });
       });
       res.status(201).json({ run: { ...completed, claims: completed.claims.map(claim => withEvidenceReferences(claim, projectId)) } });
     } catch (error) {
       const safe = error instanceof ExtractionError ? error : new ExtractionError(502, "AI_EXTRACTION_FAILED", "Unable to complete AI extraction");
-      const failed = await db.extractionRun.update({ where: { id: run.id, projectId }, data: { status: "FAILED", completedAt: new Date(), errorCode: safe.code, errorMessage: safe.message } });
+      const failed = await db.extractionRun.update({ where: { id: run.id, projectId, status: "RUNNING" }, data: { status: "FAILED", completedAt: new Date(), errorCode: safe.code, errorMessage: safe.message } });
       // A member removed while the provider was running must not receive project data.
       await member(db, projectId, userId);
       res.status(safe.status).json({ error: { code: safe.code, message: safe.message }, run: failed });

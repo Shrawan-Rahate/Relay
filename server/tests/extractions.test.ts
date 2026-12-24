@@ -247,6 +247,12 @@ test("full Prisma client commits extraction atomically and permits empty success
   try {
     id = await source(app, actor);
     for (empty of [false, true]) {
+      if (empty) {
+        const cached = await request(app).post(`/api/projects/${actor.projectId}/extractions`).set("Cookie", actor.cookie).send({documentIds:[id]});
+        assert.equal(cached.status,200);
+        assert.equal(cached.body.run.claims.length,1);
+        await prisma.extractionRun.updateMany({where:{projectId:actor.projectId},data:{completedAt:new Date(Date.now()-61_000)}});
+      }
       const res = await request(app).post(`/api/projects/${actor.projectId}/extractions`).set("Cookie", actor.cookie).send({ documentIds: [id] });
       assert.equal(res.status, 201);
       assert.equal(res.body.run.status, "SUCCEEDED");
@@ -300,4 +306,29 @@ test("claim evidence resolves same-project documents and exposes only safe origi
   }
   await db.projectMember.deleteMany({ where: { projectId: owner.projectId, role: "INCOMING" } });
   assert.equal((await request(app).get(`${sourcePath}/${sourceId}/documents/${id}`).set("Cookie", reader.cookie)).status, 404);
+}));
+
+test("overlapping identical calls reserve one run, stale reservations recover and hourly budgets hold", async () => scenario(async db => {
+  const actor = await fixture(db);
+  let calls = 0;
+  const app = createApp(db,mockOptions(async()=>{ calls++; return {text:'{"claims":[]}'}; }));
+  const id = await source(app,actor), projectId = actor.projectId;
+  const post = () => request(app).post(`/api/projects/${projectId}/extractions`).set("Cookie",actor.cookie).send({documentIds:[id]});
+  const first = await post();
+  assert.equal(first.status,201);
+  const runId = first.body.run.id;
+  await db.extractionRun.update({where:{id:runId},data:{status:"RUNNING",completedAt:null}});
+  assert.equal((await post()).body.error.code,"EXTRACTION_RUNNING");
+  assert.equal(calls,1);
+  await db.extractionRun.update({where:{id:runId},data:{startedAt:new Date(Date.now()-180000)}});
+  assert.equal((await post()).status,201);
+  assert.equal((await db.extractionRun.findUniqueOrThrow({where:{id:runId}})).errorCode,"INTERRUPTED");
+  await db.extractionRun.updateMany({where:{projectId},data:{status:"FAILED"}});
+  const rows = (n:number,requestedById:string) => Array.from({length:n},()=>({projectId,requestedById,model:"test",provenance:{},status:"FAILED" as const}));
+  await db.extractionRun.createMany({data:rows(28,first.body.run.requestedById)});
+  assert.equal((await post()).status,429);
+  const other = await fixture(db,"REVIEWER",projectId);
+  await db.extractionRun.createMany({data:rows(70,first.body.run.requestedById)});
+  assert.equal((await request(app).post(`/api/projects/${projectId}/extractions`).set("Cookie",other.cookie).send({documentIds:[id]})).status,429);
+  assert.equal(calls,2);
 }));

@@ -35,6 +35,8 @@ function createMockDb(): ExtractionsDatabase & { savedClaims: any[]; runRecords:
       ],
     },
     extractionRun: {
+      updateMany: async () => ({ count: 0 }),
+      count: async () => 0,
       create: async ({ data }: any) => {
         const id = randomUUID();
         const run = { id, ...data, status: "RUNNING", startedAt: new Date(), claims: [] };
@@ -238,4 +240,3 @@ test("regression: schema violations reject entire extraction with 502 INVALID_AI
   assert.equal(res.body.run.status, "FAILED");
   assert.equal(db.savedClaims.length, 0);
 });
-

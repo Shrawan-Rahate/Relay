@@ -24,8 +24,9 @@ async function authorize(db: Store, projectId: string, gapId: string, userId: st
     throw new ClarificationError(403, "FORBIDDEN", write ? "Outgoing role required" : "Reviewer or outgoing role required");
   }
   if (!z.uuid().safeParse(gapId).success) throw new ClarificationError(400, "INVALID_INPUT", "Invalid knowledge gap ID");
-  const gap = await db.knowledgeGap.findFirst({ where: { id: gapId, projectId }, select: { id: true } });
+  const gap = await db.knowledgeGap.findFirst({ where: { id: gapId, projectId }, select: { id: true, status: true } });
   if (!gap) throw notFound();
+  if (write && gap.status !== "OPEN") throw new ClarificationError(409,"GAP_CLOSED","Refresh this question before answering");
 }
 
 export function createClarificationsRouter(db: ClarificationsDatabase) {

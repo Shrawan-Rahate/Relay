@@ -153,6 +153,12 @@ test("scan size failures preserve prior findings and database errors stay safe",
   await db.knowledgeClaim.createMany({ data: Array.from({ length: 1000 }, () => ({ runId: claim!.runId, projectId: who.projectId, type: "STATUS" as const, text: "Unknown status" })) });
   const oversized = await scan(app, who); assert.equal(oversized.status, 413); assert.equal(oversized.body.error.code, "SCAN_TOO_LARGE");
   assert.equal(await db.knowledgeGap.count({ where: { projectId: who.projectId } }), first.body.gaps.length);
+  const batch = await request(app).post(`/api/projects/${who.projectId}/gaps/scan`).set("Cookie",who.cookie).send({page:{}});
+  assert.equal(batch.status,200);
+  assert.ok(batch.body.nextCursor);
+  const next = await request(app).post(`/api/projects/${who.projectId}/gaps/scan`).set("Cookie",who.cookie).send({page:{cursor:batch.body.nextCursor}});
+  assert.equal(next.status,200);
+  assert.notEqual(next.body.nextCursor,batch.body.nextCursor);
   const failingDb = new Proxy(db, { get(target, property) {
     if (property === "knowledgeGap") return new Proxy(target.knowledgeGap, { get(delegate, operation) {
       if (operation === "findMany") return async () => { throw new Error("private SQL connection credentials"); };

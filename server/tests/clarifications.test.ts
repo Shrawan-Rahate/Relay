@@ -169,3 +169,12 @@ test("full Prisma transactions preserve concurrent identical answers as separate
     await prisma.user.deleteMany({ where: { id: { in: [f.outgoing.userId, f.reviewer.userId, f.incoming.userId] } } });
   }
 });
+
+test("closed questions reject new responses while retaining readable history",async()=>scenario(async db=>{
+  const f=await fixture(db);
+  for(const status of ["DISMISSED","RESOLVED"] as const){
+    await db.knowledgeGap.update({where:{id:f.gap.id},data:{status}});
+    assert.equal((await answer(f.app,f.outgoing,f.gap.id,{answerText:"Stale draft"})).body.error.code,"GAP_CLOSED");
+    assert.equal((await request(f.app).get(url(f.gap.projectId,f.gap.id)).set("Cookie",f.outgoing.cookie)).status,200);
+  }
+}));

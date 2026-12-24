@@ -13,16 +13,18 @@ function GapsWorkspace({ context }: { context: WorkflowContext }) {
   const [version, setVersion] = useState(0), [scanning, setScanning] = useState(false), [message, setMessage] = useState(''), [error, setError] = useState('');
   const submitting = useRef(false), ticket = useWorkflowTicket();
   const canScan = context.project.role === 'REVIEWER' || context.project.role === 'OUTGOING';
-  const scan = async () => {
+  const [batch,setBatch] = useState<{cursor?:string}>();
+  const scan = async (page?: {cursor?:string}) => {
     if (!canScan || submitting.current) return;
     const current = ticket(); submitting.current = true; setScanning(true); setMessage(''); setError('');
-    try { const result = await scanGaps(context.api, context.project.id); if (current()) { setMessage(`Scan completed: ${result.createdCount} created, ${result.existingCount} existing, ${result.scannedClaimCount} claims scanned.`); setVersion(value => value + 1); } }
-    catch (error) { if (current()) context.fail(error, setError); }
+    try { const result = await scanGaps(context.api, context.project.id,page); if (current()) { setBatch(result.nextCursor ? {cursor:result.nextCursor} : undefined); setMessage(`${page ? 'Batch' : 'Scan'} completed: ${result.createdCount} created, ${result.existingCount} existing, ${result.scannedClaimCount} claims scanned.`); setVersion(value => value + 1); } }
+    catch (error) { if (current()) { if (error instanceof Error && 'code' in error && error.code === 'SCAN_TOO_LARGE') setBatch({}); context.fail(error, setError); } }
     finally { submitting.current = false; if (current()) setScanning(false); }
   };
   return <div className="feature-page live-workflow"><div className="page-heading"><h1>Knowledge gaps</h1><p>{context.project.name} · LIVE</p></div>
     <p>Findings express uncertainty. A resolved gap does not make its linked AI claims human-approved.</p>
     <div className="workflow-actions">{canScan ? <Button variant="primary" disabled={scanning} onClick={() => void scan()}>Scan knowledge gaps</Button> : <p>Read-only access. Only reviewers and outgoing members can scan.</p>}<Button disabled={scanning} onClick={() => setVersion(value => value + 1)}>Refresh gaps</Button></div>
+    {batch && <div><p>Large project. Each batch compares up to 60 claims. Cross-batch conflicts may be missed. Review findings against all sources.</p><Button disabled={scanning} onClick={()=>void scan(batch)}>{batch.cursor ? 'Scan next batch' : 'Scan in batches'}</Button></div>}
     {scanning && <p role="status">Scanning knowledge gaps… Waiting for the backend result.</p>}{message && <p role="status">{message}</p>}<WorkflowError message={error} />
     <div className="gaps-toolbar"><label className="filter-label">Status<select value={status} onChange={event => setStatus(event.target.value as GapStatus | '')}><option value="">All statuses</option><option value="OPEN">Open</option><option value="RESOLVED">Resolved</option><option value="DISMISSED">Dismissed</option></select></label>
       <label className="filter-label">Category<select value={category} onChange={event => setCategory(event.target.value as GapCategory | '')}><option value="">All categories</option>{gapCategories.map(value => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}</select></label></div>

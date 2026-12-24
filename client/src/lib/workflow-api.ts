@@ -68,8 +68,8 @@ export async function fetchGap(api: RelayApi, projectId: string, gapId: string) 
   const body = await api.request<{ gap: KnowledgeGap }>(`${base(projectId)}/gaps/${id(gapId)}`);
   checkGap(body?.gap, projectId); if (body.gap.id !== gapId) throw invalidWorkflow(); return body.gap;
 }
-export async function scanGaps(api: RelayApi, projectId: string) {
-  const body = await api.request<GapScanResponse>(`${base(projectId)}/gaps/scan`, { method: 'POST', body: '{}', signal: AbortSignal.timeout(45_000) });
+export async function scanGaps(api: RelayApi, projectId: string, page?: {cursor?:string}) {
+  const body = await api.request<GapScanResponse & {nextCursor?:string|null}>(`${base(projectId)}/gaps/scan`, { method: 'POST', body: JSON.stringify({page}), signal: AbortSignal.timeout(45_000) });
   if (!body || !Array.isArray(body.gaps) || !count(body.createdCount) || !count(body.existingCount) || !count(body.scannedClaimCount)
     || body.createdCount + body.existingCount !== body.gaps.length) throw invalidWorkflow();
   body.gaps.forEach(gap => checkGap(gap, projectId)); return body;
@@ -83,6 +83,10 @@ export async function fetchEvidenceDocument(api: RelayApi, projectId: string, ev
   return doc;
 }
 const errors: Record<string, string> = {
+  EXTRACTION_RUNNING: 'An identical selection is being processed. Refresh claims shortly.',
+  DUPLICATE_KNOWLEDGE: 'This text is already submitted or confirmed.',
+  EVIDENCE_REQUIRED: 'Attach fresh supporting evidence for the correction.',
+  INVALID_EVIDENCE: 'Check the exact quote against the current source.',
   AI_NOT_CONFIGURED: 'AI extraction is not configured on the backend. Ask an administrator to configure the provider.',
   AI_CONFIGURATION_ERROR: 'The backend AI configuration is invalid. Ask an administrator to check it.',
   AI_TIMEOUT: 'The provider timed out. No successful extraction is confirmed. You can retry explicitly.',
