@@ -1,3 +1,4 @@
+import { knowledgeRouter, type KnowledgeDatabase } from "./knowledge.js";
 import { Router, type ErrorRequestHandler } from "express";
 import { z } from "zod";
 import { createAuthMiddleware, type AuthDatabase, type AuthOptions } from "./auth.js";
@@ -13,7 +14,7 @@ import { createReviewsRouter, type ReviewsDatabase } from "./reviews.js";
 import { createHandoversRouter, type HandoversDatabase } from "./handovers.js";
 
 type ProjectStore = Pick<Prisma.TransactionClient, "project" | "projectMember" | "user" | "$queryRaw">;
-export type ProjectsDatabase = AuthDatabase & ProjectStore & SourcesDatabase & ExtractionsDatabase & GapsDatabase & ReviewsDatabase & HandoversDatabase;
+export type ProjectsDatabase = AuthDatabase & KnowledgeDatabase & ProjectStore & SourcesDatabase & ExtractionsDatabase & GapsDatabase & ReviewsDatabase & HandoversDatabase;
 
 const projectInput = z.object({
   name: z.string().trim().min(1).max(200),
@@ -80,6 +81,7 @@ export function createProjectsRouter(db: ProjectsDatabase, options: AuthOptions 
     });
   }
 
+  router.use("/:id/knowledge", knowledgeRouter(db));
   router.use("/:id/handovers", createHandoversRouter(db));
   router.use("/:id", createReviewsRouter(db));
   router.use("/:id/gaps", createGapsRouter(db));

@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
+import { knowledgeKey } from "./knowledge.js";
 import { Router, type ErrorRequestHandler } from "express";
 import { z } from "zod";
 import { evidenceDocument, evidenceReference } from "./evidence.js";
 import { Prisma, type PrismaClient, type ProjectRole } from "./generated/prisma/client.js";
 
-type Store = Pick<Prisma.TransactionClient, "handoverSnapshot" | "handoverReceipt" | "reviewDecision" | "knowledgeGap" | "projectMember" | "$queryRaw">;
+type Store = Pick<Prisma.TransactionClient, "knowledgeReview" | "handoverSnapshot" | "handoverReceipt" | "reviewDecision" | "knowledgeGap" | "projectMember" | "$queryRaw">;
 export type HandoversDatabase = Store & Partial<Pick<PrismaClient, "$transaction">>;
 const summary = { id: true, projectId: true, version: true, authorId: true, createdAt: true, publishedAt: true, contentSha256: true };
 class HandoverError extends Error {
@@ -35,7 +36,7 @@ async function locked<T>(db: HandoversDatabase, projectId: string, userId: strin
 }
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (value !== null && typeof value === "object") return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(",")}}`;
+  if (value !== null && typeof value === "object") return `{${Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(",")}}`;
   return JSON.stringify(value) ?? "null";
 }
 async function buildContent(tx: Store, projectId: string, publishedAt: Date) {
@@ -62,7 +63,8 @@ async function buildContent(tx: Store, projectId: string, publishedAt: Date) {
   const gaps = await tx.knowledgeGap.findMany({ where: { projectId, status: "OPEN" }, orderBy: { id: "asc" }, take: 1001, select: { id: true, category: true, question: true } });
   if (gaps.length > 1000) throw new HandoverError(413, "HANDOVER_TOO_LARGE", "Publication supports at most 1000 unresolved gaps");
   const seen = new Set<string>();
-  const confirmedKnowledge = [];
+  const confirmedKnowledge: Prisma.InputJsonObject[] = [];
+  const keys = new Set<string>();
   const nextActions: Prisma.InputJsonObject[] = [];
   for (const decision of decisions) {
     const response = decision.response;
@@ -71,7 +73,12 @@ async function buildContent(tx: Store, projectId: string, publishedAt: Date) {
     seen.add(response.gapId);
     const text = decision.action === "EDIT" ? decision.correctedText : response.answerText;
     if (!text?.trim() || response.evidence.length > 10) throw new HandoverError(409, "INVALID_APPROVED_CONTENT", "Approved content could not be published safely");
-    const knowledge = { status: "CONFIRMED", gapId: response.gapId, answerId: response.id, text,
+    const key = knowledgeKey(text);
+    if (keys.has(key)) continue;
+    keys.add(key);
+    // Legacy edits retain historical citations as context only, never as proof of corrected text.
+    const basis = response.evidence.length && decision.action === "APPROVE" ? "SOURCE" : "ATTESTATION";
+    const knowledge = { basis, status: "CONFIRMED", gapId: response.gapId, answerId: response.id, text,
       review: { decisionId: decision.id, action: decision.action, reviewerId: decision.reviewerId, reviewerName: decision.reviewer.name,
         sequence: decision.sequence, reviewedAt: decision.createdAt.toISOString() },
       evidence: response.evidence.map(item => ({ evidenceId: item.id, documentId: item.documentId, quote: item.quote,
@@ -80,27 +87,70 @@ async function buildContent(tx: Store, projectId: string, publishedAt: Date) {
     // Copy explicit action lines verbatim; no inference of tasks, owners or dates.
     for (const [index, line] of text.split(/\r?\n/).entries()) {
       const match = line.match(/^[ \t]*(?:[-*][ \t]*)?Next action:[ \t]?(.*)$/i);
+      if (match?.[1]?.trim() && nextActions.length >= 200) throw new HandoverError(413,"HANDOVER_TOO_LARGE","Too many actions");
       if (match?.[1]?.trim()) nextActions.push({ order: nextActions.length + 1, text: match[1], lineNumber: index + 1,
         answerId: response.id, reviewDecisionId: decision.id, review: knowledge.review, evidence: knowledge.evidence });
     }
   }
+  const approved = await tx.knowledgeReview.findMany({
+    where: { projectId, action: { in: ["APPROVE","EDIT"] } }, take: 1001,
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    include: { reviewer: { select: { name: true } }, submission: { select: { id: true, text: true, actions: true, claimId: true } } }
+  });
+  if (approved.length > 1000) throw new HandoverError(413,"HANDOVER_TOO_LARGE","Too many submissions");
+  for (const decision of approved) {
+    const row = decision.submission, text = decision.correctedText ?? row.text;
+    const key = knowledgeKey(text);
+    if (keys.has(key)) continue;
+    keys.add(key);
+    const review = { decisionId: decision.id, action: decision.action, reviewerId: decision.reviewerId,
+      reviewerName: decision.reviewer.name, sequence: decision.sequence, reviewedAt: decision.createdAt.toISOString() };
+    const evidence = decision.evidence as Prisma.InputJsonArray;
+    confirmedKnowledge.push({ status: "CONFIRMED", basis: evidence.length ? "SOURCE" : "ATTESTATION",
+      submissionId: row.id, claimId: row.claimId, gapId: null, answerId: row.id, text, review, evidence });
+    for (const action of row.actions as {text:string; owner?:string; due?:string}[]) {
+      if (nextActions.length >= 200) throw new HandoverError(413,"HANDOVER_TOO_LARGE","Too many actions");
+      nextActions.push({ ...action, order: nextActions.length + 1, answerId: row.id, reviewDecisionId: decision.id, review, evidence });
+    }
+  }
+  if (confirmedKnowledge.length > 1000) throw new HandoverError(413,"HANDOVER_TOO_LARGE","Too many knowledge items");
   return { schemaVersion: 1, publishedAt: publishedAt.toISOString(), confirmedKnowledge,
     unresolvedGaps: gaps.map(gap => ({ status: "UNKNOWN", gapId: gap.id, category: gap.category, question: gap.question })), nextActions } satisfies Prisma.InputJsonObject;
+}
+
+function previewKey(content: Awaited<ReturnType<typeof buildContent>>, version: number) {
+  const value = canonical({ ...content, publishedAt: null, version });
+  if (Buffer.byteLength(value) > 2_000_000) throw new HandoverError(413,"HANDOVER_TOO_LARGE","Preview exceeds limit");
+  return createHash("sha256").update(value).digest("hex");
 }
 
 export function createHandoversRouter(db: HandoversDatabase) {
   // Parent project router supplies authentication, origin protection and project UUID validation.
   const router = Router({ mergeParams: true });
+  router.get<{ id: string }>("/preview", async (req,res) => {
+    const projectId = req.params.id;
+    const preview = await locked(db, projectId, res.locals.auth.user.id, "REVIEWER", async tx => {
+      const previous = await tx.handoverSnapshot.aggregate({ where: { projectId }, _max: { version: true } });
+      const version = (previous._max.version ?? 0) + 1;
+      const content = await buildContent(tx, projectId, new Date());
+      return { version, content, digest: previewKey(content,version), ready: content.confirmedKnowledge.length > 0 };
+    });
+    res.json(preview);
+  });
   router.post<{ id: string }>("/", async (req, res) => {
     const projectId = req.params.id;
     const authorId = res.locals.auth.user.id as string;
-    await membership(db, projectId, authorId, "REVIEWER"); emptyBody(req.body);
+    await membership(db, projectId, authorId, "REVIEWER");
+    const input = z.object({ digest: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict().safeParse(req.body ?? {});
+    if (!input.success) throw new HandoverError(400,"INVALID_INPUT","Invalid publication request");
     const handover = await locked(db, projectId, authorId, "REVIEWER", async tx => {
       const previous = await tx.handoverSnapshot.aggregate({ where: { projectId }, _max: { version: true } });
       const version = (previous._max.version ?? 0) + 1;
       if (version > 2_147_483_647) throw new HandoverError(409, "VERSION_LIMIT", "Handover version limit reached");
       const publishedAt = new Date();
       const content = await buildContent(tx, projectId, publishedAt);
+      if (!content.confirmedKnowledge.length) throw new HandoverError(409,"EMPTY_HANDOVER","Review knowledge before publishing");
+      if (input.data.digest && input.data.digest !== previewKey(content,version)) throw new HandoverError(409,"PREVIEW_CHANGED","Refresh the preview");
       const serialized = canonical(content);
       if (Buffer.byteLength(serialized) > 2_000_000) throw new HandoverError(413, "HANDOVER_TOO_LARGE", "Published handover content exceeds 2000000 bytes");
       return tx.handoverSnapshot.create({ data: { projectId, version, authorId, content, createdAt: publishedAt, publishedAt,

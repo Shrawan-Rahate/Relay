@@ -95,6 +95,7 @@ test("republishing creates immutable versions and keeps evidence and old gap sta
 
 test("publication and acknowledgement roles, sessions, input validation and membership revocation are enforced", async () => scenario(async db => {
   const f = await fixture(db);
+  await response(f, (await gap(db, f)).id, "Deployment owner is Ada", "APPROVE");
   for (const who of [f.outgoing, f.incoming]) assert.equal((await publish(f, who)).status, 403);
   assert.equal((await request(f.app).post(base(f)).send({})).status, 401);
   assert.equal((await publish(f, f.reviewer, { content: { confirmedKnowledge: ["Injected"] } })).status, 400);
@@ -116,6 +117,7 @@ test("publication and acknowledgement roles, sessions, input validation and memb
 
 test("receipts are idempotent per incoming user and exact snapshot version, with role-aware visibility", async () => scenario(async db => {
   const f = await fixture(db); const secondIncoming = await actor(db, "INCOMING", f.reviewer.projectId);
+  await response(f, (await gap(db, f)).id, "Deployment owner is Ada", "APPROVE");
   const made = await publish(f); assert.equal(made.status, 201); const id = made.body.handover.id;
   const first = await acknowledge(f, id); assert.equal(first.status, 201);
   assert.equal(first.body.receipt.userId, f.incoming.userId); assert.equal(first.body.receipt.snapshotVersion, 1); assert.ok(first.body.receipt.createdAt);
@@ -130,6 +132,7 @@ test("receipts are idempotent per incoming user and exact snapshot version, with
 
 test("foreign handovers and receipt references cannot cross project boundaries", async () => scenario(async db => {
   const f = await fixture(db); const other = await fixture(db);
+  await response(other, (await gap(db, other)).id, "Deployment owner is Ada", "APPROVE");
   const foreign = await publish(other); assert.equal(foreign.status, 201);
   assert.equal((await details(f, foreign.body.handover.id)).status, 404); assert.equal((await acknowledge(f, foreign.body.handover.id)).status, 404);
   assert.equal((await request(f.app).get(base(f)).set("Cookie", other.incoming.cookie)).status, 404);
@@ -139,6 +142,7 @@ test("foreign handovers and receipt references cannot cross project boundaries",
 
 test("concurrent publishing allocates unique versions; concurrent acknowledgements store one immutable receipt", async () => {
   const f = await fixture(prisma);
+  await response(f, (await gap(prisma, f)).id, "Deployment owner is Ada", "APPROVE");
   try {
     const published = await Promise.all([publish(f), publish(f)]); assert.ok(published.every(res => res.status === 201));
     assert.deepEqual(published.map(res => res.body.handover.version).sort(), [1, 2]);
@@ -187,6 +191,7 @@ test("knowledge selection follows latest effective review order rather than answ
 
 test("handover and reviewer receipt pagination stay scoped and immutable API routes reject edits", async () => scenario(async db => {
   const f = await fixture(db); const otherIncoming = await actor(db, "INCOMING", f.reviewer.projectId);
+  await response(f, (await gap(db, f)).id, "Deployment owner is Ada", "APPROVE");
   const first = await publish(f); const second = await publish(f); assert.equal(first.status, 201); assert.equal(second.status, 201);
   const page = await request(f.app).get(`${base(f)}?limit=1`).set("Cookie", f.incoming.cookie);
   assert.equal(page.body.handovers[0].version, 2); assert.equal(page.body.nextBeforeVersion, 2);
@@ -206,6 +211,7 @@ test("handover and reviewer receipt pagination stay scoped and immutable API rou
 
 test("failed publication and acknowledgement remain atomic and return safe errors", async () => scenario(async db => {
   const f = await fixture(db);
+  await response(f, (await gap(db, f)).id, "Deployment owner is Ada", "APPROVE");
   const failingDb = new Proxy(db, { get(target, property) {
     if (property === "$transaction") return undefined;
     if (property === "handoverSnapshot" || property === "handoverReceipt") return new Proxy(target[property], { get(delegate, operation) {
@@ -263,4 +269,47 @@ test("continuation actions preserve approved order, exact text, frozen evidence 
   assert.deepEqual((await details(f, made.body.handover.id)).body.handover.content, content);
   const next = await publish(f); assert.equal(next.status, 201);
   assert.equal(next.body.handover.content.nextActions[0].evidence[0].githubUrl, null);
+}));
+
+test("claim nomination without a gap, evidence revalidation, preview and publication", async () => scenario(async db => {
+  const f = await fixture(db), projectId = f.reviewer.projectId;
+  const root = `/api/projects/${projectId}/knowledge`;
+  const post = (path: string, body: object, who = f.outgoing) => request(f.app).post(root + path).set("Cookie", who.cookie).send(body);
+  const preview = () => request(f.app).get(base(f) + "/preview").set("Cookie", f.reviewer.cookie);
+  const run = await db.extractionRun.create({ data: { projectId, requestedById: f.outgoing.userId, model: "fixture", provenance: {}, status: "SUCCEEDED" } });
+  const text = "Ada owns deployment.";
+  const claim = await db.knowledgeClaim.create({ data: { projectId, runId: run.id, type: "OWNER", text,
+    evidence: { create: { documentId: f.document.id, quote: text, startOffset: 0, endOffset: text.length } } } });
+  const body = { claimId: claim.id, actions: [{ text: "Check the release", owner: "Ada", due: "2027-02-12" }] };
+  assert.equal((await post("", body, f.incoming)).status, 403);
+  assert.equal((await post("", body, (await fixture(db)).outgoing)).status, 404);
+  const result = await post("",body);
+  assert.equal(result.status,201);
+  assert.equal((await post("",body)).status,409);
+  assert.equal((await publish(f)).body.error.code,"EMPTY_HANDOVER");
+  assert.equal((await request(f.app).get(base(f)+"/preview").set("Cookie",f.incoming.cookie)).status,403);
+  const path = "/" + result.body.submission.id + "/review";
+  assert.equal((await post(path,{ action:"APPROVE" })).status,403);
+  assert.equal((await post(path,{ action:"DEFER",reason:"Private note" },f.reviewer)).status,201);
+  const list = await request(f.app).get(root).set("Cookie",f.outgoing.cookie);
+  assert.doesNotMatch(JSON.stringify(list.body),/Private note/);
+  const edit = { action:"EDIT",correctedText:"Ada manages deployment." };
+  assert.equal((await post(path,{...edit,evidence:[]},f.reviewer)).status,400);
+  assert.equal((await post(path,{...edit,evidence:[{documentId:f.document.id,quote:"False quote"}]},f.reviewer)).status,409);
+  assert.equal((await post(path,{...edit,evidence:[{documentId:f.document.id,quote:text}]},f.reviewer)).status,201);
+  assert.equal((await post(path,{action:"APPROVE"},f.reviewer)).status,409);
+  const before = await preview();
+  assert.equal(before.body.ready,true);
+  assert.equal(before.body.content.confirmedKnowledge[0].basis,"SOURCE");
+  assert.equal(before.body.content.nextActions[0].owner,"Ada");
+  const manual = await post("",{ text:"Confirm with support",evidence:[] });
+  assert.equal((await post("/"+manual.body.submission.id+"/review",{action:"APPROVE"},f.reviewer)).status,201);
+  assert.equal((await publish(f,f.reviewer,{digest:before.body.digest})).body.error.code,"PREVIEW_CHANGED");
+  const current = await preview();
+  const published = await publish(f,f.reviewer,{digest:current.body.digest});
+  assert.equal(published.status,201);
+  assert.deepEqual(published.body.handover.content.confirmedKnowledge,current.body.content.confirmedKnowledge);
+  assert.ok(current.body.content.confirmedKnowledge.some((i:{basis:string})=>i.basis==="ATTESTATION"));
+  assert.equal(await db.knowledgeGap.count({where:{projectId}}),0);
+  assert.equal((await db.knowledgeClaim.findUniqueOrThrow({where:{id:claim.id}})).status,"UNVERIFIED");
 }));
