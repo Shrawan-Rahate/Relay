@@ -285,3 +285,18 @@ for (const sameIdentity of [true, false]) {
     assert.equal(await prisma.user.count({ where: { supabaseUserId: { in: [first.id, second.id] } } }), 0);
   });
 }
+
+test("confirmed UUID contact changes revoke stale sessions and allow global Relay logout",async()=>scenario(async db=>{
+  const first=providerUser(), changed={...first,email:providerUser().email};
+  const original=await exchange(createApp(db,options(first)));
+  const app=createApp(db,options(changed));
+  const updated=await exchange(app);
+  assert.equal(updated.body.user.id,original.body.user.id);
+  assert.equal(updated.body.user.email,changed.email);
+  const me=(who:request.Response)=>request(app).get("/api/auth/me").set("Cookie",cookie(who));
+  assert.equal((await me(original)).status,401);
+  assert.equal((await me(updated)).status,200);
+  const another=await exchange(app);
+  assert.equal((await request(app).post("/api/auth/logout-all").set("Cookie",cookie(updated))).status,204);
+  assert.equal((await me(another)).status,401);
+}));

@@ -283,3 +283,30 @@ test("full Prisma client mutations use their own transaction and safely reject m
     assert.equal((await request(app).delete(`/api/projects/${randomUUID()}/members/${randomUUID()}`).set("Cookie", user.cookie)).status, 404);
   });
 });
+
+test("overview, project editing, role changes and manual gap lifecycle are scoped",async()=>scenario(async(app,db)=>{
+  const r=await identity(db),o=await identity(db),i=await identity(db), outsider=await identity(db);
+  const p=await project(app,r.cookie), root="/api/projects/"+p.id;
+  const membership=(await add(app,r.cookie,p.id,o.email,"OUTGOING")).body.member;
+  await add(app,r.cookie,p.id,i.email,"INCOMING");
+  const overview=(who:typeof r)=>request(app).get(root+"/overview").set("Cookie",who.cookie);
+  assert.equal((await overview(outsider)).status,404);
+  assert.equal((await overview(r)).body.members,3);
+  assert.equal((await overview(o)).body.sources,0);
+  assert.equal((await overview(i)).body.acknowledged,false);
+  assert.ok(!("members" in (await overview(i)).body));
+  assert.equal((await request(app).patch(root).set("Cookie",o.cookie).send({name:"forbidden"})).status,403);
+  assert.equal((await request(app).patch(root).set("Cookie",r.cookie).send({name:"Renamed"})).body.project.name,"Renamed");
+  const own=await db.projectMember.findFirstOrThrow({where:{projectId:p.id,userId:r.id}});
+  const change=(id:string,role:string)=>request(app).patch(root+"/members/"+id).set("Cookie",r.cookie).send({role});
+  assert.equal((await change(own.id,"OUTGOING")).status,409);
+  assert.equal((await change(membership.id,"INCOMING")).status,200);
+  assert.equal((await overview(o)).body.role,"INCOMING");
+  const body={category:"MISSING_OWNER",question:"Who runs deploys?"};
+  assert.equal((await request(app).post(root+"/gaps").set("Cookie",i.cookie).send(body)).status,403);
+  const gap=(await request(app).post(root+"/gaps").set("Cookie",r.cookie).send(body)).body.gap;
+  assert.equal((await overview(r)).body.open,1);
+  for(const [from,status] of [["OPEN","DISMISSED"],["DISMISSED","OPEN"]]){
+    assert.equal((await request(app).patch(root+"/gaps/"+gap.id).set("Cookie",r.cookie).send({from,status})).status,204);
+  }
+}));

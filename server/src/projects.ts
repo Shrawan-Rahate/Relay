@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { knowledgeRouter, type KnowledgeDatabase } from "./knowledge.js";
 import { Router, type ErrorRequestHandler } from "express";
 import { z } from "zod";
@@ -13,7 +14,7 @@ import { createReviewsRouter, type ReviewsDatabase } from "./reviews.js";
 
 import { createHandoversRouter, type HandoversDatabase } from "./handovers.js";
 
-type ProjectStore = Pick<Prisma.TransactionClient, "project" | "projectMember" | "user" | "$queryRaw">;
+type ProjectStore = Pick<Prisma.TransactionClient, "project" | "projectMember" | "user" | "$queryRaw" | "knowledgeGap" | "handoverSnapshot" | "handoverReceipt" | "knowledgeClaim" | "source" | "clarificationResponse" | "knowledgeSubmission">;
 export type ProjectsDatabase = AuthDatabase & KnowledgeDatabase & ProjectStore & SourcesDatabase & ExtractionsDatabase & GapsDatabase & ReviewsDatabase & HandoversDatabase;
 
 const projectInput = z.object({
@@ -128,7 +129,8 @@ export function createProjectsRouter(db: ProjectsDatabase, options: AuthOptions 
     }
     const { email, role } = parsed.data;
     const member = await withReviewerLock(db, req.params.id, res.locals.auth.user.id, async tx => {
-      const user = await tx.user.findUnique({ where: { email }, select: { id: true } });
+      const [user] = await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "User" WHERE "email"=${email} AND NOT "emailConflict"
+        AND (${(options.authMode ?? process.env.RELAY_AUTH_MODE) !== "supabase"} OR "supabaseUserId" IS NOT NULL) FOR SHARE`;
       if (!user) throw new ProjectError(404, "USER_NOT_FOUND", "Registered user not found");
       // On conflict, never update an existing role (including the caller's role).
       const inserted = await tx.projectMember.createMany({ data: { projectId: req.params.id, userId: user.id, role }, skipDuplicates: true });
@@ -136,6 +138,80 @@ export function createProjectsRouter(db: ProjectsDatabase, options: AuthOptions 
       return tx.projectMember.findUniqueOrThrow({ where: { projectId_userId: { projectId: req.params.id, userId: user.id } }, select: memberSelect });
     });
     res.status(201).json({ member });
+  });
+
+  router.patch("/:id", async (req,res) => {
+    const parsed = projectInput.safeParse(req.body);
+    if (!parsed.success) throw new ProjectError(400,"INVALID_INPUT","Invalid project");
+    const project = await withReviewerLock(db,req.params.id,res.locals.auth.user.id,tx =>
+      tx.project.update({where:{id:req.params.id},data:parsed.data}));
+    res.json({project:{...project,role:"REVIEWER"}});
+  });
+  router.patch("/:id/members/:memberId", async (req,res) => {
+    const parsed = memberInput.pick({role:true}).strict().safeParse(req.body);
+    if (!parsed.success) throw new ProjectError(400,"INVALID_INPUT","Invalid role");
+    const projectId = req.params.id;
+    const member = await withReviewerLock(db,projectId,res.locals.auth.user.id,async tx => {
+      const prior = await tx.projectMember.findFirst({where:{id:req.params.memberId,projectId}});
+      if (!prior) throw notFound();
+      if (prior.role==="REVIEWER" && parsed.data.role!=="REVIEWER" &&
+        await tx.projectMember.count({where:{projectId,role:"REVIEWER"}})<=1)
+        throw new ProjectError(409,"LAST_REVIEWER","Project must retain at least one reviewer");
+      return tx.projectMember.update({where:{id:prior.id},data:parsed.data,select:memberSelect});
+    });
+    res.json({member});
+  });
+  router.post("/:id/gaps", async (req,res) => {
+    const parsed = z.object({question:z.string().trim().min(1).max(2000),category:z.enum(["MISSING_OWNER","UNCLEAR_STATUS","UNRESOLVED_DEPENDENCY","POTENTIAL_CONFLICT"])}).strict().safeParse(req.body);
+    if (!parsed.success) throw new ProjectError(400,"INVALID_INPUT","Invalid question");
+    const projectId=req.params.id, authorId=res.locals.auth.user.id;
+    const gap=await withReviewerLock(db,projectId,authorId,async tx=>{
+      const fingerprint=createHash("sha256").update(JSON.stringify(["manual",parsed.data.category,parsed.data.question.toLowerCase()])).digest("hex");
+      if(await tx.knowledgeGap.findUnique({where:{projectId_fingerprint:{projectId,fingerprint}}}))
+        throw new ProjectError(409,"DUPLICATE_GAP","Question already exists");
+      return tx.knowledgeGap.create({data:{projectId,...parsed.data,fingerprint,provenance:{method:"manual",authorId}}});
+    });
+    res.status(201).json({gap});
+  });
+  router.patch("/:id/gaps/:gapId", async (req,res) => {
+    const parsed=z.object({status:z.enum(["OPEN","DISMISSED"]),from:z.enum(["OPEN","DISMISSED","RESOLVED"])}).strict().safeParse(req.body);
+    if(!parsed.success || !z.uuid().safeParse(req.params.gapId).success ||
+      (parsed.data.from==="OPEN")===(parsed.data.status==="OPEN")) throw new ProjectError(400,"INVALID_INPUT","Invalid gap transition");
+    const projectId=req.params.id;
+    await withReviewerLock(db,projectId,res.locals.auth.user.id,async tx=>{
+      const updated=await tx.knowledgeGap.updateMany({where:{projectId,id:req.params.gapId,status:parsed.data.from},data:{status:parsed.data.status}});
+      if(!updated.count) throw new ProjectError(409,"GAP_CHANGED","Reload the question");
+    });
+    res.sendStatus(204);
+  });
+  router.get("/:id/overview", async (req,res)=>{
+    const projectId=req.params.id,userId=res.locals.auth.user.id as string;
+    const read=async (tx:ProjectStore)=>{
+      await tx.$queryRaw`SELECT "id" FROM "Project" WHERE "id"=${projectId}::uuid FOR SHARE`;
+      const {role}=await membership(tx,projectId,userId);
+      const open=await tx.knowledgeGap.count({where:{projectId,status:"OPEN"}});
+      const latest=await tx.handoverSnapshot.findFirst({where:{projectId},orderBy:{version:"desc"},select:{id:true,version:true,content:true}});
+      const version=latest?.version ?? 0;
+      const finalActions = ["APPROVE","EDIT","REJECT"] as const;
+      const pending={reviews:{none:{action:{in:[...finalActions]}}}};
+      const base={role,projectId,open,version};
+      if(role==="INCOMING"){
+        const data=latest?.content as {confirmedKnowledge:unknown[];unresolvedGaps:unknown[];nextActions:unknown[]}|undefined;
+        return {...base,confirmed:data?.confirmedKnowledge.length??0,unknown:data?.unresolvedGaps.length??0,
+          actions:data?.nextActions.length??0,acknowledged:!!latest && !!await tx.handoverReceipt.findUnique({where:{snapshotId_userId:{snapshotId:latest.id,userId}}})};
+      }
+      if(role==="OUTGOING"){
+        const own={projectId,authorId:userId};
+        return {...base,sources:await tx.source.count({where:{projectId}}),claims:await tx.knowledgeClaim.count({where:{projectId}}),
+          submissions:await tx.knowledgeSubmission.count({where:own}),answers:await tx.clarificationResponse.count({where:own}),
+          waiting:await tx.knowledgeSubmission.count({where:{...own,...pending}})+await tx.clarificationResponse.count({where:{...own,...pending}})};
+      }
+      return {...base,members:await tx.projectMember.count({where:{projectId}}),
+        answers:await tx.clarificationResponse.count({where:{projectId,...pending}}),
+        submissions:await tx.knowledgeSubmission.count({where:{projectId,...pending}}),
+        receipts:latest?await tx.handoverReceipt.count({where:{projectId,snapshotId:latest.id}}):0};
+    };
+    res.json(db.$transaction ? await db.$transaction(read) : await read(db));
   });
 
   router.delete("/:id/members/:memberId", async (req, res) => {

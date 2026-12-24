@@ -193,7 +193,26 @@ export function createAuthRouter(db: AuthDatabase, options: AuthOptions = {}) {
         }
       }
       if (!sessionCreated) {
-        await db.authSession.create({ data: { userId: user.id, ...sessionData } });
+        // Never transfer identity by email. Quarantine stale addresses on conflict.
+        const changed = user.email !== identity.email;
+        const occupied = changed && await db.user.findUnique({where:{email:identity.email},select:{id:true}});
+        try {
+          user = await db.user.update({
+            where:{id:user.id, supabaseUserId:identity.id, email:user.email},
+            data:{
+              emailConflict:!!occupied,
+              ...(changed && !occupied ? {email:identity.email} : {}),
+              sessions:{
+                ...(changed && !occupied ? {updateMany:{where:{revokedAt:null},data:{revokedAt:now()}}} : {}),
+                create:sessionData
+              }
+            }, select:publicUser
+          });
+        } catch (error) {
+          if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002","P2025"].includes(error.code))
+            throw new SupabaseAuthError(409,"IDENTITY_CONFLICT","Identity changed during sign-in");
+          throw error;
+        }
       }
       res.cookie(COOKIE, session.token, { ...cookies, maxAge: SESSION_MS });
       res.json({ user });
@@ -203,6 +222,11 @@ export function createAuthRouter(db: AuthDatabase, options: AuthOptions = {}) {
     }
   });
 
+  router.post("/logout-all", createAuthMiddleware(db,options), async (_req,res) => {
+    await db.authSession.updateMany({where:{userId:res.locals.auth.user.id,revokedAt:null},data:{revokedAt:now()}});
+    res.clearCookie(COOKIE,cookies);
+    res.sendStatus(204);
+  });
   router.post("/logout", async (req, res) => {
     const token = sessionToken(req.cookies);
     if (token) {
